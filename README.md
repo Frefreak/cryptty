@@ -218,6 +218,19 @@ Custom tmux sockets, remote servers, pane titles, and cropped viewports
 retain the original screen-based detection.
 Applications can copy text through OSC 52 to the system clipboard.
 
+### Math previews
+
+Press Ctrl+Shift+L to typeset visible LaTeX display blocks. Put `\[` and
+`\]` on separate lines. Each preview fits inside its source cells. Press
+the shortcut again to reveal the source. Copying uses the original text.
+When output moves or replaces a block, its preview disappears.
+
+The shortcut uses the focused pane on the local default tmux server and
+the visible terminal grid in a plain Cryptty window. Fonts ship with
+Cryptty. To rebind it, use the keyboard action `ToggleRenderedText`.
+The default format list is `rendered_text: {enabled: [latex]}`. Set
+`enabled: []` to disable previews.
+
 Resizing reflows primary-screen text and retains up to 10,000 history rows
 for resize recovery. Alternate-screen applications retain a fixed grid and
 receive the new size to redraw. Scrollback navigation remains with tmux.

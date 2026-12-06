@@ -45,6 +45,17 @@ impl Keyboard {
         )
     }
 
+    pub fn toggles_rendered_text(
+        &self,
+        key: &Key,
+        modifiers: ModifiersState,
+    ) -> bool {
+        matches!(
+            self.output_for(key, modifiers),
+            Some(Output::Action(Action::ToggleRenderedText))
+        )
+    }
+
     fn output_for(
         &self,
         key: &Key,
@@ -60,6 +71,7 @@ impl Keyboard {
         }
         let Key::Character(ch) = key else { return None };
         let default = match ch.as_str() {
+            "l" => &Output::Action(Action::ToggleRenderedText),
             "j" => &Output::Action(Action::VimMode),
             "m" => &Output::Action(Action::MarkerMode),
             "o" => &Output::Action(Action::CopyCommandOutput),
@@ -102,6 +114,7 @@ enum Output {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 enum Action {
+    ToggleRenderedText,
     CopyCommandOutput,
     VimMode,
     MarkerMode,

@@ -21,7 +21,7 @@ const CLIENT_FORMAT: &str = concat!(
     "#{client_width}\t#{client_height}\t",
     "#{window_width}\t#{window_height}\t",
     "#{status}\t#{status-position}\t#{pane-border-status}\t",
-    "#{window_zoomed_flag}",
+    "#{window_zoomed_flag}\t#{pane_id}",
 );
 const PANE_FORMAT: &str = concat!(
     "#{pane_id}\t#{pane_left}\t#{pane_top}\t",
@@ -41,13 +41,14 @@ struct Client {
     status_top: bool,
     border_status: bool,
     zoomed: bool,
+    pane: String,
 }
 
 impl Client {
     fn find(text: &str, tty: &Path) -> Option<Self> {
         let fields = text.lines().find_map(|line| {
             let fields: Vec<_> = line.split('\t').collect();
-            (fields.len() == 11 && Path::new(fields[0]) == tty)
+            (fields.len() == 12 && Path::new(fields[0]) == tty)
                 .then_some(fields)
         })?;
         Some(Self {
@@ -65,6 +66,7 @@ impl Client {
             status_top: fields[8] == "top",
             border_status: fields[9] != "off",
             zoomed: fields[10] == "1",
+            pane: identifier(fields[11], '%')?,
         })
     }
 
@@ -109,6 +111,30 @@ pub enum Lookup {
     Pending,
     Unavailable,
     Ready(Option<ScreenLink>),
+}
+
+/// Resolve a shortcut against the client attached to this terminal.
+pub fn focused_text(
+    tty: Option<&Path>,
+    display: Terminal,
+    current: &impl Fn() -> bool,
+) -> Result<PaneText> {
+    if let Some(tty) = tty.filter(|tty| client::tmux_running(tty)) {
+        let mut connection = client::Server::default().connect(tty, current)?;
+        let size = (display.cols(), display.rows.len());
+        let snapshot =
+            Snapshot::capture_panes(&mut connection, tty, size, current, true)?;
+        if let TextSnapshot::Ready(mut panes) = snapshot.text(&display)
+            && panes.len() == 1
+        {
+            return Ok(panes.remove(0));
+        }
+        anyhow::bail!("Focused tmux pane changed during capture");
+    }
+    Ok(PaneText {
+        origin: Position { row: 0, col: 0 },
+        terminal: display,
+    })
 }
 
 pub struct PaneText {
@@ -259,6 +285,16 @@ impl Snapshot {
         size: (usize, usize),
         current: &impl Fn() -> bool,
     ) -> Result<Self> {
+        Self::capture_panes(connection, tty, size, current, false)
+    }
+
+    fn capture_panes(
+        connection: &mut Control,
+        tty: &Path,
+        size: (usize, usize),
+        current: &impl Fn() -> bool,
+        focused: bool,
+    ) -> Result<Self> {
         anyhow::ensure!(current(), "tmux request canceled");
         let clients = format!("list-clients -F {}", quote(CLIENT_FORMAT));
         let text = connection.query(std::slice::from_ref(&clients))?.remove(0);
@@ -280,7 +316,9 @@ impl Snapshot {
         for line in metadata.lines() {
             let fields: Vec<_> = line.split('\t').collect();
             anyhow::ensure!(fields.len() == 8, "invalid tmux pane metadata");
-            if client.zoomed && fields[6] != "1" {
+            if (focused && fields[0] != client.pane)
+                || (client.zoomed && fields[6] != "1")
+            {
                 continue;
             }
             let in_mode = match fields[5] {

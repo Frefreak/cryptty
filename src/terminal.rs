@@ -435,6 +435,7 @@ pub enum Effect {
 }
 
 pub struct Terminal {
+    pub rendered_blocks: Vec<crate::rendered_text::Block>,
     pub graphics: crate::graphics::Graphics,
     image_stream: crate::graphics::stream::Stream,
     pub cell_pixels: (u32, u32),
@@ -514,6 +515,7 @@ impl Terminal {
         Self {
             graphics: Default::default(),
             image_stream: Default::default(),
+            rendered_blocks: Vec::new(),
             cell_pixels: (8, 16),
             word_characters: crate::config::Selection::default()
                 .word_characters,

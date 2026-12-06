@@ -215,6 +215,13 @@ impl View {
                 input_event.modifiers,
             ) {
                 Some(input::Shortcut::CopyCommandOutput)
+            } else if self.preedit.is_empty()
+                && self.keyboard.toggles_rendered_text(
+                    &input_event.unmodified,
+                    input_event.modifiers,
+                )
+            {
+                Some(input::Shortcut::ToggleRenderedText)
             } else {
                 input::shortcut(&event.logical_key, self.modifiers)
             };
@@ -227,6 +234,10 @@ impl View {
                     .consumed
                     .insert(event.physical_key, consumed);
                 match shortcut {
+                    input::Shortcut::ToggleRenderedText if !event.repeat => {
+                        self.toggle_rendered_text()
+                    }
+                    input::Shortcut::ToggleRenderedText => (),
                     input::Shortcut::Paste => self.paste(),
                     input::Shortcut::CopyCommandOutput if !event.repeat => {
                         self.tmux.request_command_output(&self.terminal);

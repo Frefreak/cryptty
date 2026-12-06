@@ -47,6 +47,7 @@ struct CacheKey {
 }
 
 struct CachedRow {
+    preview: std::ops::Range<usize>,
     row: crate::terminal::Row,
     backgrounds: Vec<Quad>,
     text: Vec<Quad>,
@@ -205,7 +206,10 @@ pub(super) fn build(
         quads: Vec::new(),
     };
     for (y, row) in terminal.rows.iter().enumerate() {
-        if cache.rows.get(y).is_some_and(|cached| cached.row == *row) {
+        let preview = terminal.preview_columns(y);
+        if cache.rows.get(y).is_some_and(|cached| {
+            cached.row == *row && cached.preview == preview
+        }) {
             continue;
         }
         #[cfg(test)]
@@ -232,6 +236,9 @@ pub(super) fn build(
             .unwrap_or_default();
         scene.quads.clear();
         for (x, cell) in row.iter().enumerate() {
+            if preview.contains(&x) {
+                continue;
+            }
             let Content::Text { text } = &cell.content else {
                 continue;
             };
@@ -263,11 +270,13 @@ pub(super) fn build(
         }
         let text = std::mem::take(&mut scene.quads);
         if let Some(cached) = cache.rows.get_mut(y) {
+            cached.preview = preview;
             cached.row.clone_from(row);
             cached.backgrounds = backgrounds;
             cached.text = text;
         } else {
             cache.rows.push(CachedRow {
+                preview,
                 row: row.clone(),
                 backgrounds,
                 text,
@@ -313,6 +322,7 @@ pub(super) fn build(
         }
         let cell = &terminal.rows[y][x];
         if !terminal.vim_mode
+            && !terminal.preview_columns(y).contains(&x)
             && shape == CursorShape::Block
             && terminal.text_visible(cell.style())
             && let Content::Text { text } = &cell.content

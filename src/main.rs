@@ -32,6 +32,7 @@ mod macos_reopen;
 mod notifications;
 mod redraw;
 mod reload;
+mod render_toggle;
 mod vim_mode;
 #[cfg(target_os = "linux")]
 mod wayland_blur;
@@ -48,6 +49,9 @@ struct View {
     keyboard_input: keyboard_input::State,
     keyboard: Keyboard,
     markers: cryptty::marker::Options,
+    render_options: cryptty::rendered_text::Options,
+    render_request: Option<render_toggle::Request>,
+    proxy: EventLoopProxy<()>,
     command_history: cryptty::marker::CommandHistory,
     preedit: String,
     padding: Padding,
@@ -144,6 +148,9 @@ impl App {
             modifiers: ModifiersState::empty(),
             keyboard_input: keyboard_input::State::default(),
             keyboard: self.config.keyboard.clone(),
+            render_options: self.config.rendered_text.clone(),
+            render_request: None,
+            proxy: self.proxy.clone(),
             markers: self.config.markers.clone(),
             command_history: cryptty::marker::CommandHistory::new(
                 &self.config.markers.command_history,
@@ -216,6 +223,7 @@ impl View {
             self.renderer.cell_width as u32,
             self.renderer.cell_height as u32,
         );
+        self.clear_rendered_text();
         self.leave_vim();
         self.terminal.resize(cols, rows);
         self.tmux.invalidate();
@@ -480,6 +488,7 @@ impl ApplicationHandler<()> for App {
         if processed == 32 {
             let _ = self.proxy.send_event(());
         }
+        view.refresh_rendered_text(changed);
         view.update_title();
         view.refresh_pointer();
         if changed && view.vim.is_none() {

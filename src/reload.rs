@@ -53,6 +53,8 @@ impl View {
             &self.window,
             config.window.option_as_alt,
         );
+        self.clear_rendered_text();
+        self.render_options = config.rendered_text;
         self.renderer = renderer;
         self.display.clear_glyphs();
         self.terminal.resize(cols, rows);

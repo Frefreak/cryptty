@@ -22,6 +22,7 @@ pub struct Config {
     pub window: Window,
     pub colors: Colors,
     pub keyboard: Keyboard,
+    pub rendered_text: crate::rendered_text::Options,
     pub selection: Selection,
     pub command_output: OutputLimits,
     pub markers: crate::marker::Options,

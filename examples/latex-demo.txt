@@ -1,0 +1,18 @@
+Press Ctrl+Shift+L to render the equations. Press it again to see the source.
+
+Elliptic-curve arithmetic
+
+\[
+u_1-u_2\equiv(v_2-v_1)a\pmod\ell.
+\]
+
+\[
+a\equiv(u_1-u_2)(v_2-v_1)^{-1}\pmod\ell.
+\]
+
+A matrix and a fraction
+
+\[
+A=\begin{pmatrix}1&2\\3&4\end{pmatrix},
+\qquad x=\frac{-b+\sqrt{b^2-4ac}}{2a}.
+\]

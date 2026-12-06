@@ -228,6 +228,7 @@ impl Renderer {
             }
             let cell = &terminal.rows[y][x];
             if !terminal.vim_mode
+                && !terminal.preview_columns(y).contains(&x)
                 && shape == CursorShape::Block
                 && terminal.text_visible(cell.style())
                 && let Content::Text { text } = &cell.content
@@ -357,7 +358,11 @@ impl Renderer {
         for tile in tiles.iter().filter(|t| t.z >= -1_073_741_824 && t.z < 0) {
             self.paint_image(tile);
         }
+        let preview = terminal.preview_columns(y);
         for (x, cell) in row.iter().enumerate() {
+            if preview.contains(&x) {
+                continue;
+            }
             let style = terminal.cell_style(x, y);
             if !terminal.text_visible(style) {
                 continue;
@@ -568,6 +573,49 @@ mod tests {
         renderer.set_opacity(Default::default());
         renderer.draw(&terminal, width, height, "");
         assert_eq!(renderer.pixels[default_pixel], terminal.theme().background);
+    }
+
+    #[test]
+    fn preview_ink_preserves_window_opacity_and_hides_source() {
+        let mut renderer = Renderer::new(19.0).unwrap();
+        renderer.set_opacity(0.0.try_into().unwrap());
+        let mut terminal = Terminal::new(10, 3);
+        terminal.feed(b"\x1b[?25l\\[\r\nx^2\r\n\\]");
+        let cell = (renderer.cell_width as u32, renderer.cell_height as u32);
+        let (width, height) = (10 * cell.0, 3 * cell.1);
+        renderer.draw(&terminal, width, height, "");
+        let source = renderer.pixels.clone();
+        let pane = crate::tmux::PaneText {
+            origin: crate::terminal::Position { row: 0, col: 0 },
+            terminal: terminal.visible_snapshot(),
+        };
+        terminal.rendered_blocks = crate::rendered_text::render(
+            pane,
+            &Default::default(),
+            crate::rendered_text::Style {
+                cell,
+                foreground: 0xffffff,
+            },
+            &|| true,
+        )
+        .unwrap();
+        renderer.invalidate();
+        renderer.draw(&terminal, width, height, "");
+        let image = &terminal.rendered_blocks[0].image;
+        assert!(image.rgba.chunks_exact(4).any(|p| p[3] == 0));
+        assert!(image.rgba.chunks_exact(4).any(|p| p[3] > 0));
+        for (i, pixel) in image.rgba.chunks_exact(4).enumerate() {
+            let y = i / image.width as usize;
+            let x = i % image.width as usize;
+            assert_eq!(
+                renderer.pixels[y * width as usize + x] >> 24,
+                u32::from(pixel[3])
+            );
+        }
+        terminal.rendered_blocks.clear();
+        renderer.invalidate();
+        renderer.draw(&terminal, width, height, "");
+        assert_eq!(renderer.pixels, source);
     }
 
     #[test]

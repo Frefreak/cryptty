@@ -5,6 +5,10 @@ edition = "2024"
 description = "A small terminal for macOS and Linux"
 
 [dependencies]
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-render = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-types = "0.1.16"
 anyhow = "1"
 tempfile = "3"
 wgpu = { version = "30", default-features = false, features = [

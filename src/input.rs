@@ -49,6 +49,7 @@ pub enum Shortcut {
     Paste,
     NewWindow,
     CopyCommandOutput,
+    ToggleRenderedText,
     ReloadConfig,
 }
 

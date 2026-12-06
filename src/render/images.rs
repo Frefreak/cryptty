@@ -20,7 +20,9 @@ pub(super) fn tiles<'a>(
     origin: (usize, usize),
     end: (usize, usize),
 ) -> Vec<Tile<'a>> {
-    if terminal.graphics.images.is_empty() {
+    if terminal.graphics.images.is_empty()
+        && terminal.rendered_blocks.is_empty()
+    {
         return Vec::new();
     }
     let mut previous = None;
@@ -98,6 +100,29 @@ pub(super) fn tiles<'a>(
             tiles.push(tile);
         }
     }
+    for (index, block) in terminal.rendered_blocks.iter().enumerate() {
+        let Some(dy) = row_index.checked_sub(block.origin.row) else {
+            continue;
+        };
+        let top = dy * cell.1;
+        let image = &block.image;
+        if top >= image.height as usize {
+            continue;
+        }
+        let left = origin.0 + block.origin.col * cell.0;
+        let w = (image.width as usize).min(end.0.saturating_sub(left)) as f32;
+        let h = cell
+            .1
+            .min(image.height as usize - top)
+            .min(end.1.saturating_sub(origin.1)) as f32;
+        tiles.push(Tile {
+            id: u64::MAX - index as u64,
+            z: i32::MAX,
+            image,
+            rect: [left as f32, origin.1 as f32, w, h],
+            uv: [0., top as f32, w, h],
+        });
+    }
     tiles.sort_by_key(|tile| (tile.z, tile.id));
     tiles
 }
@@ -154,6 +179,12 @@ pub(super) fn prepare(
             .graphics
             .images
             .get(id)
+            .or_else(|| {
+                terminal
+                    .rendered_blocks
+                    .get((u64::MAX - id) as usize)
+                    .map(|block| &block.image)
+            })
             .is_some_and(|image| Arc::ptr_eq(image, &cached.source))
     });
     for tile in tiles {

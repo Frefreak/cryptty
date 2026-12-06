@@ -34,6 +34,11 @@ keyboard:
     - key: m
       modifiers: [Control, Shift]
       action: MarkerMode
+    - key: l
+      modifiers: [Control, Shift]
+      action: ToggleRenderedText
+rendered_text:
+  enabled: [latex]
 markers:
   # Base badge and indicator color, in '#RRGGBB' or '0xRRGGBB' format.
   label_background: '#fef991'

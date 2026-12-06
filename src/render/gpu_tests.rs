@@ -185,6 +185,7 @@ fn gpu_pixels_match_software_across_resize_and_font_changes() {
         .as_bytes(),
     );
     terminal.feed(b"\x1b[H");
+    terminal.feed(b"\x1b[13;1H\x1b[2K\\[\r\n\x1b[2Kx^2\r\n\x1b[2K\\]\x1b[H");
     let mapped_family = if cfg!(target_os = "macos") {
         "Menlo"
     } else {
@@ -211,6 +212,22 @@ fn gpu_pixels_match_software_across_resize_and_font_changes() {
             Default::default(),
         )
         .unwrap();
+        let pane = crate::tmux::PaneText {
+            origin: Position { row: 0, col: 0 },
+            terminal: terminal.visible_snapshot(),
+        };
+        let style = crate::rendered_text::Style {
+            cell: (renderer.cell_width as u32, renderer.cell_height as u32),
+            foreground: 0xffffff,
+        };
+        terminal.rendered_blocks = crate::rendered_text::render(
+            pane,
+            &Default::default(),
+            style,
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(terminal.rendered_blocks.len(), 1);
         painter.clear_glyphs();
         for (width, height, preedit, shape) in [
             (1024, 1024, "", 2),

@@ -82,8 +82,8 @@ fn pane_links_and_highlights_stay_inside_their_rectangle() {
 #[test]
 fn client_selection_uses_exact_tty_and_checks_viewport() {
     let text = concat!(
-        "/dev/pts/9\t$1\t@2\t80\t24\t80\t23\ton\tbottom\toff\t0\n",
-        "/dev/pts/1\t$3\t@4\t80\t24\t80\t22\t2\ttop\toff\t1\n",
+        "/dev/pts/9\t$1\t@2\t80\t24\t80\t23\ton\tbottom\toff\t0\t%0\n",
+        "/dev/pts/1\t$3\t@4\t80\t24\t80\t22\t2\ttop\toff\t1\t%2\n",
     );
     let client = Client::find(text, Path::new("/dev/pts/1")).unwrap();
     assert_eq!(client.window, "@4");
