@@ -220,10 +220,12 @@ Applications can copy text through OSC 52 to the system clipboard.
 
 ### Math previews
 
-Press Ctrl+Shift+L to typeset visible LaTeX display blocks. Put `\[` and
-`\]` on separate lines. Each preview fits inside its source cells. Press
+Press Ctrl+Shift+L to typeset visible LaTeX. Use `\( … \)` within prose
+or put `\[` and `\]` on separate lines for a display block. Inline math
+follows terminal soft wraps and fits inside the original source cells. Press
 the shortcut again to reveal the source. Copying uses the original text.
-When output moves or replaces a block, its preview disappears.
+Writing to or erasing cells inside a preview dismisses it, even when the
+new text is identical. Scrolling its rows also dismisses it.
 
 The shortcut uses the focused pane on the local default tmux server and
 the visible terminal grid in a plain Cryptty window. Fonts ship with

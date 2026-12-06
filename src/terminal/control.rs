@@ -152,14 +152,15 @@ impl Terminal {
                     2 => 0..self.cols(),
                     _ => 0..0,
                 };
-                self.rows[y].erase(range, self.style);
+                self.erase_cells(y, range);
             }
             'X' => {
                 let end = (x + n).min(self.cols());
-                self.rows[y].erase(x..end, self.style);
+                self.erase_cells(y, x..end);
             }
             'P' => {
                 let count = n.min(self.cols() - x);
+                self.touch_shifted_cells(x, y);
                 let row = &mut self.rows[y];
                 row.wrapped = None;
                 row.materialized_mut()[x..].rotate_left(count);

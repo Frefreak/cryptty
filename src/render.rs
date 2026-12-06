@@ -228,7 +228,7 @@ impl Renderer {
             }
             let cell = &terminal.rows[y][x];
             if !terminal.vim_mode
-                && !terminal.preview_columns(y).contains(&x)
+                && !terminal.preview_columns(y).any(|span| span.contains(&x))
                 && shape == CursorShape::Block
                 && terminal.text_visible(cell.style())
                 && let Content::Text { text } = &cell.content
@@ -358,9 +358,9 @@ impl Renderer {
         for tile in tiles.iter().filter(|t| t.z >= -1_073_741_824 && t.z < 0) {
             self.paint_image(tile);
         }
-        let preview = terminal.preview_columns(y);
+        let preview: Vec<_> = terminal.preview_columns(y).collect();
         for (x, cell) in row.iter().enumerate() {
-            if preview.contains(&x) {
+            if preview.iter().any(|span| span.contains(&x)) {
                 continue;
             }
             let style = terminal.cell_style(x, y);

@@ -47,7 +47,7 @@ struct CacheKey {
 }
 
 struct CachedRow {
-    preview: std::ops::Range<usize>,
+    preview: Vec<std::ops::Range<usize>>,
     row: crate::terminal::Row,
     backgrounds: Vec<Quad>,
     text: Vec<Quad>,
@@ -206,12 +206,17 @@ pub(super) fn build(
         quads: Vec::new(),
     };
     for (y, row) in terminal.rows.iter().enumerate() {
-        let preview = terminal.preview_columns(y);
         if cache.rows.get(y).is_some_and(|cached| {
-            cached.row == *row && cached.preview == preview
+            cached
+                .preview
+                .iter()
+                .cloned()
+                .eq(terminal.preview_columns(y))
+                && cached.row == *row
         }) {
             continue;
         }
+        let preview: Vec<_> = terminal.preview_columns(y).collect();
         #[cfg(test)]
         {
             cache.rebuilt_rows += 1;
@@ -236,7 +241,7 @@ pub(super) fn build(
             .unwrap_or_default();
         scene.quads.clear();
         for (x, cell) in row.iter().enumerate() {
-            if preview.contains(&x) {
+            if preview.iter().any(|span| span.contains(&x)) {
                 continue;
             }
             let Content::Text { text } = &cell.content else {
@@ -322,7 +327,7 @@ pub(super) fn build(
         }
         let cell = &terminal.rows[y][x];
         if !terminal.vim_mode
-            && !terminal.preview_columns(y).contains(&x)
+            && !terminal.preview_columns(y).any(|span| span.contains(&x))
             && shape == CursorShape::Block
             && terminal.text_visible(cell.style())
             && let Content::Text { text } = &cell.content

@@ -444,6 +444,7 @@ impl ApplicationHandler<()> for App {
         view.pty.begin_output_batch();
         // Bound each batch so keyboard and window events can run under load.
         let mut changed = false;
+        let previews = view.terminal.rendered_blocks.len();
         let mut processed = 0;
         for _ in 0..32 {
             match view.pty.output.try_recv() {
@@ -488,7 +489,10 @@ impl ApplicationHandler<()> for App {
         if processed == 32 {
             let _ = self.proxy.send_event(());
         }
-        view.refresh_rendered_text(changed);
+        if previews != view.terminal.rendered_blocks.len() {
+            view.renderer.invalidate();
+        }
+        view.refresh_rendered_text();
         view.update_title();
         view.refresh_pointer();
         if changed && view.vim.is_none() {

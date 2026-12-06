@@ -2,6 +2,8 @@ Press Ctrl+Shift+L to render the equations. Press it again to see the source.
 
 Elliptic-curve arithmetic
 
+另外 \(v_2-v_1\not\equiv0\pmod\ell\)。
+
 \[
 u_1-u_2\equiv(v_2-v_1)a\pmod\ell.
 \]
@@ -9,6 +11,10 @@ u_1-u_2\equiv(v_2-v_1)a\pmod\ell.
 \[
 a\equiv(u_1-u_2)(v_2-v_1)^{-1}\pmod\ell.
 \]
+
+Soft wrap (one source line)
+
+折行前 \(S=\frac{1}{1^2}+\frac{1}{2^2}+\frac{1}{3^2}+\frac{1}{4^2}+\frac{1}{5^2}+\frac{1}{6^2}+\frac{1}{7^2}+\frac{1}{8^2}+\frac{1}{9^2}+\frac{1}{10^2}+\frac{1}{11^2}+\frac{1}{12^2}+\frac{1}{13^2}+\frac{1}{14^2}+\frac{1}{15^2}+\frac{1}{16^2}+\frac{1}{17^2}+\frac{1}{18^2}+\frac{1}{19^2}+\frac{1}{20^2}\) 折行后。
 
 A matrix and a fraction
 

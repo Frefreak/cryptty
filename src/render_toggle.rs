@@ -24,7 +24,7 @@ impl Drop for Request {
 impl View {
     pub(super) fn clear_rendered_text(&mut self) {
         self.render_request = None;
-        self.terminal.rendered_blocks.clear();
+        self.terminal.clear_previews();
         self.renderer.invalidate();
     }
 
@@ -38,6 +38,7 @@ impl View {
         if self.render_options.enabled.is_empty() {
             return;
         }
+        self.terminal.begin_preview_request();
         let screen = self.terminal.visible_snapshot();
         let tty = self.pty.tty_name();
         let options = self.render_options.clone();
@@ -65,7 +66,11 @@ impl View {
         });
     }
 
-    pub(super) fn refresh_rendered_text(&mut self, changed: bool) {
+    pub(super) fn refresh_rendered_text(&mut self) {
+        if !self.terminal.preview_request_pending() {
+            self.render_request = None;
+            return;
+        }
         let result = self.render_request.as_ref().and_then(|r| {
             match r.result.try_recv() {
                 Ok(value) => Some(value),
@@ -75,12 +80,12 @@ impl View {
                 }
             }
         });
-        let received = result.is_some();
         if let Some(result) = result {
             self.render_request = None;
             match result {
-                Ok(blocks) => self.terminal.rendered_blocks = blocks,
+                Ok(blocks) => self.terminal.finish_preview_request(blocks),
                 Err(error) => {
+                    self.terminal.clear_previews();
                     let message = format!("Render failed: {error}");
                     self.renderer.set_notice(Some(&message));
                     self.notice = Some((
@@ -89,17 +94,6 @@ impl View {
                     ));
                 }
             }
-        }
-        if (changed || received) && !self.terminal.rendered_blocks.is_empty() {
-            let mut blocks = std::mem::take(&mut self.terminal.rendered_blocks);
-            let old = blocks.len();
-            blocks.retain(|b| b.matches(&self.terminal));
-            if old != blocks.len() {
-                self.renderer.invalidate();
-            }
-            self.terminal.rendered_blocks = blocks;
-        }
-        if received {
             self.renderer.invalidate();
             self.window.request_redraw();
         }

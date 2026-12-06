@@ -186,6 +186,7 @@ fn gpu_pixels_match_software_across_resize_and_font_changes() {
     );
     terminal.feed(b"\x1b[H");
     terminal.feed(b"\x1b[13;1H\x1b[2K\\[\r\n\x1b[2Kx^2\r\n\x1b[2K\\]\x1b[H");
+    terminal.feed(b"\x1b[16;1H\x1b[2K\\(x\\) + \\(y\\)\x1b[H");
     let mapped_family = if cfg!(target_os = "macos") {
         "Menlo"
     } else {
@@ -227,7 +228,7 @@ fn gpu_pixels_match_software_across_resize_and_font_changes() {
             &|| true,
         )
         .unwrap();
-        assert_eq!(terminal.rendered_blocks.len(), 1);
+        assert_eq!(terminal.rendered_blocks.len(), 3);
         painter.clear_glyphs();
         for (width, height, preedit, shape) in [
             (1024, 1024, "", 2),
