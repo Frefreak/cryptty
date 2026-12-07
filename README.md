@@ -221,8 +221,10 @@ Applications can copy text through OSC 52 to the system clipboard.
 ### Math previews
 
 Press Ctrl+Shift+L to typeset visible LaTeX. Use `\( … \)` within prose
-or put `\[` and `\]` on separate lines for a display block. Inline math
-follows terminal soft wraps and fits inside the original source cells. Press
+or put `\[` at the end of a line and `\]` at the start of a later line.
+Text before and after these display delimiters stays visible. Inline math
+can span terminal soft wraps and adjacent nonblank lines drawn by a TUI.
+It fits inside the original source cells. Press
 the shortcut again to reveal the source. Copying uses the original text.
 Writing to or erasing cells inside a preview dismisses it, even when the
 new text is identical. Scrolling its rows also dismisses it.

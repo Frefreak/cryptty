@@ -266,13 +266,52 @@ mod tests {
     }
 
     #[test]
-    fn soft_wrap_can_split_delimiters_but_hard_break_ends_inline_math() {
+    fn soft_wrap_can_split_delimiters_but_a_blank_line_ends_inline_math() {
         let mut t = Terminal::new(8, 8);
-        t.feed(b"1234567\\(x+123\\)\r\n\\(y\r\n+z\\)\r\n\\\\(a\\)");
+        t.feed(b"1234567\\(x+123\\)\r\n\\(y\r\n\r\n+z\\)\r\n\\\\(a\\)");
         let found = formulas(&t);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].input, "x+123");
         assert_eq!(found[0].spans, [7..8, 0..8]);
+    }
+
+    #[test]
+    fn display_keeps_prose_outside_both_delimiters() {
+        let mut t = Terminal::new(50, 8);
+        t.feed("注 • \\[\r\nx+1\r\n\\] 见 \\(y\\)\r\n".as_bytes());
+        let blocks = previews(&t, &Options::default());
+        assert_eq!(blocks.len(), 2);
+        let display = &blocks[0];
+        assert_eq!(display.spans, [5..7, 0..7, 0..2]);
+        for (y, pixels) in display.image.rgba.chunks_exact(70 * 4).enumerate() {
+            if y / 20 != 1 {
+                assert!(pixels.chunks_exact(4).all(|p| p[3] == 0));
+            }
+        }
+        assert_eq!(blocks[1].origin.row, 2);
+    }
+
+    #[test]
+    fn display_delimiters_allow_wrapped_prose_and_shared_lines() {
+        let mut t = Terminal::new(12, 12);
+        t.feed("abcdefghijkl前 \\[　\r\nx\r\n\\] next \\[\r\ny\r\n\\] long suffix here".as_bytes());
+        let blocks = previews(&t, &Options::default());
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].spans[0].start, 3);
+        assert_eq!(blocks[0].spans.last().unwrap().end, 2);
+        assert_eq!(blocks[1].spans[0].start, 8);
+        assert_eq!(blocks[1].spans.last().unwrap().end, 2);
+    }
+
+    #[test]
+    fn typesets_pi_across_application_drawn_rows() {
+        let mut t = Terminal::new(120, 5);
+        let head = r"The n=0 term alone gives \(\displaystyle \pi\approx\frac{9801}{2206\sqrt{2}}\approx";
+        t.feed(head.as_bytes());
+        t.feed(b"\r\n  3.14159273\\).");
+        let blocks = previews(&t, &Options::default());
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].spans, [25..head.len(), 2..14]);
     }
 
     #[test]

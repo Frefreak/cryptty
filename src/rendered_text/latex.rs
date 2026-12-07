@@ -38,11 +38,23 @@ pub(super) fn render(formula: &Formula, style: Style) -> Result<Raster> {
     ratex_layout::validate_layout(&layout).map_err(anyhow::Error::msg)?;
     let list = ratex_layout::to_display_list(&layout);
     let wrapped = formula.style == MathStyle::Text && formula.spans.len() > 1;
+    // Keep display ink clear of prose on the delimiter rows.
+    let inset_top = if !wrapped && formula.spans[0].start > left {
+        style.cell.1
+    } else {
+        0
+    };
+    let inset_bottom = if !wrapped && formula.spans.last().unwrap().end < right
+    {
+        style.cell.1
+    } else {
+        0
+    };
     let (available_w, available_h) = if wrapped {
         let columns: usize = formula.spans.iter().map(|s| s.len()).sum();
         ((columns as u32 * style.cell.0).min(8192), style.cell.1)
     } else {
-        (w, h)
+        (w, h - inset_top - inset_bottom)
     };
     let font_size = (style.cell.1 as f32 * 0.85)
         .min(available_w as f32 / list.width.max(0.01) as f32)
@@ -84,7 +96,9 @@ pub(super) fn render(formula: &Formula, style: Style) -> Result<Raster> {
             &mut canvas,
             &glyphs,
             i64::from(w.saturating_sub(glyphs.width()) / 2),
-            i64::from(h.saturating_sub(glyphs.height()) / 2),
+            i64::from(
+                inset_top + available_h.saturating_sub(glyphs.height()) / 2,
+            ),
         );
     }
     Ok(Raster {
