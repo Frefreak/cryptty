@@ -240,11 +240,15 @@ impl Integration {
         }
     }
 
-    pub fn text(&self, display: &Terminal) -> super::TextSnapshot {
+    pub fn text(
+        &self,
+        display: &Terminal,
+        policy: super::SnapshotPolicy,
+    ) -> super::TextSnapshot {
         if self.active && (self.pending || self.dirty) {
             super::TextSnapshot::Pending
         } else if let Some(snapshot) = &self.snapshot {
-            snapshot.text(display)
+            snapshot.text(display, policy)
         } else if let Some(reason) = &self.failed {
             super::TextSnapshot::Failed(reason.clone())
         } else {

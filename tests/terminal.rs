@@ -160,6 +160,51 @@ fn wide_character_wraps_before_last_column() {
 }
 
 #[test]
+fn emoji_presentation_keeps_tmux_divider_aligned() {
+    let mut t = Terminal::new(198, 2);
+    t.feed("  • ⏸".as_bytes());
+    assert_eq!(t.cursor, (5, 0));
+    t.feed("\u{fe0f} \x1b[92C│Verified".as_bytes());
+    assert_eq!(t.cursor, (108, 0));
+    assert!(matches!(t.rows[0][5].content, Content::Continuation));
+    assert!(row(&t, 0).starts_with("  • ⏸️ "));
+    valid(&t);
+
+    t.feed("\r\nA\u{fe0f}✅\u{fe0f}⏸\u{fe0e}".as_bytes());
+    assert_eq!(t.cursor, (4, 1));
+    valid(&t);
+}
+
+#[test]
+fn emoji_presentation_wraps_and_repairs_overwritten_cells() {
+    let mut t = Terminal::new(4, 3);
+    t.feed("abc⏸️xyZ".as_bytes());
+    assert_eq!(row(&t, 0), "abc ");
+    assert_eq!(row(&t, 1), "⏸️xy");
+    assert_eq!(t.cursor, (1, 2));
+    valid(&t);
+    t.feed("\r 中\r⏸️".as_bytes());
+    assert_eq!(row(&t, 2), "⏸️  ");
+    valid(&t);
+}
+
+#[test]
+fn emoji_presentation_respects_insert_and_no_wrap_modes() {
+    let mut t = Terminal::new(6, 2);
+    t.feed("abcd\r\x1b[4h⏸️".as_bytes());
+    assert_eq!(row(&t, 0), "⏸️abcd");
+    valid(&t);
+    t.feed("\x1b[4l\r\n\x1b[?7labcd⏸⏸️".as_bytes());
+    assert_eq!(row(&t, 1), "abcd⏸⏸️");
+    t.feed(b"Z");
+    assert_eq!(row(&t, 1), "abcd⏸Z");
+    t.resize(8, 2);
+    t.feed(b"Y");
+    assert_eq!(row(&t, 1), "abcd⏸Y  ");
+    valid(&t);
+}
+
+#[test]
 fn combining_mark_does_not_advance_cursor() {
     let mut t = Terminal::new(10, 2);
     t.feed("e\u{301}".as_bytes());

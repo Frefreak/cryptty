@@ -99,6 +99,12 @@ impl From<Link> for ScreenLink {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotPolicy {
+    RequireMatch,
+    UseFrozenRows,
+}
+
 pub enum TextSnapshot {
     Pending,
     Unavailable,
@@ -124,7 +130,8 @@ pub fn focused_text(
         let size = (display.cols(), display.rows.len());
         let snapshot =
             Snapshot::capture_panes(&mut connection, tty, size, current, true)?;
-        if let TextSnapshot::Ready(mut panes) = snapshot.text(&display)
+        if let TextSnapshot::Ready(mut panes) =
+            snapshot.text(&display, SnapshotPolicy::RequireMatch)
             && panes.len() == 1
         {
             return Ok(panes.remove(0));
@@ -211,10 +218,6 @@ impl CapturedPane {
 
     fn visible(&self, display: &Terminal) -> Option<PaneText> {
         let pane = self.pane();
-        let application = matches!(self, Self::Application(_));
-        if application && !pane.matches(display) {
-            return None;
-        }
         let mut terminal = pane.terminal.visible_snapshot();
         let mut matching = Vec::new();
         for (y, row) in terminal.rows.iter_mut().enumerate() {
@@ -227,12 +230,9 @@ impl CapturedPane {
             }
             matching.push(same);
         }
-        // Copy-mode headers and prompts replace backing text on screen.
+        // A wrap is reliable only when both rows match the frozen screen.
         for (y, row) in terminal.rows.iter_mut().enumerate() {
-            if !application
-                && (!matching[y]
-                    || !matching.get(y + 1).copied().unwrap_or(false))
-            {
+            if !matching[y] || !matching.get(y + 1).copied().unwrap_or(false) {
                 row.wrapped = None;
             }
         }
@@ -250,7 +250,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn text(&self, display: &Terminal) -> TextSnapshot {
+    fn text(&self, display: &Terminal, policy: SnapshotPolicy) -> TextSnapshot {
         if let Some(reason) = &self.incomplete {
             return TextSnapshot::Changed(reason.clone());
         }
@@ -264,7 +264,16 @@ impl Snapshot {
         }
         let mut panes = Vec::new();
         for captured in &self.panes {
-            let Some(pane) = captured.visible(display) else {
+            let visible = match captured {
+                CapturedPane::Application(pane)
+                    if policy == SnapshotPolicy::RequireMatch
+                        && !pane.matches(display) =>
+                {
+                    None
+                }
+                _ => captured.visible(display),
+            };
+            let Some(pane) = visible else {
                 let pane = captured.pane();
                 return TextSnapshot::Changed(format!(
                     "pane at col={} row={} size={}x{} differs from display",

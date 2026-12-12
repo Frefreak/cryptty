@@ -252,7 +252,10 @@ fn real_tmux_split_recovers_url_and_tracks_layout_changes() {
         let replies = terminal.feed(&bytes);
         pty.write(replies).unwrap();
     }
-    assert!(matches!(copy_mode.text(&terminal), TextSnapshot::Ready(_)));
+    assert!(matches!(
+        copy_mode.text(&terminal, SnapshotPolicy::RequireMatch),
+        TextSnapshot::Ready(_)
+    ));
 }
 
 #[test]
@@ -267,7 +270,7 @@ fn vim_snapshot_rejects_partial_pane_coverage() {
         })],
     };
     assert!(
-        matches!(snapshot.text(&display), TextSnapshot::Changed(reason)
+        matches!(snapshot.text(&display, SnapshotPolicy::RequireMatch), TextSnapshot::Changed(reason)
         if reason == "partial capture")
     );
 }
@@ -392,7 +395,9 @@ fn changed_snapshot_identifies_the_pane_without_logging_its_text() {
             terminal,
         })],
     };
-    let TextSnapshot::Changed(reason) = snapshot.text(&display) else {
+    let TextSnapshot::Changed(reason) =
+        snapshot.text(&display, SnapshotPolicy::RequireMatch)
+    else {
         panic!("expected a changed snapshot");
     };
     assert_eq!(reason, "pane at col=5 row=1 size=5x2 differs from display");
@@ -425,4 +430,49 @@ fn whitespace_only_continuation_keeps_its_wrap() {
     let terminal = pane_terminal(3, 2, "abc\n \n", "abc \n").unwrap();
     assert_eq!(terminal.rows[0].wrapped, Some(3));
     assert_eq!(terminal.rows[1].wrapped, None);
+}
+
+#[test]
+fn marker_uses_frozen_cells_and_only_wraps_matching_neighbors() {
+    let mut display = Terminal::new(21, 4);
+    display.feed(b"abcdefghij\x1b[2;1Hsrc/new.rs\x1b[3;1Hklmnopqrst");
+    display.feed(b"\x1b[1;12Hsrc/longer\x1b[2;12H/file.rs");
+    let mut left = Terminal::new(10, 4);
+    left.feed(b"abcdefghijsrc/old.rsklmnopqrst");
+    let mut right = Terminal::new(10, 4);
+    right.feed(b"src/longer/file.rs");
+    let snapshot = Snapshot {
+        incomplete: None,
+        size: (21, 4),
+        panes: vec![
+            CapturedPane::Application(PaneText {
+                origin: p(0, 0),
+                terminal: left,
+            }),
+            CapturedPane::Application(PaneText {
+                origin: p(0, 11),
+                terminal: right,
+            }),
+        ],
+    };
+    let TextSnapshot::Ready(panes) =
+        snapshot.text(&display, SnapshotPolicy::UseFrozenRows)
+    else {
+        panic!("a changed row should not cancel marker mode");
+    };
+    assert_eq!(panes[0].terminal.rows[0].wrapped, None);
+    assert_eq!(panes[0].terminal.rows[1].wrapped, None);
+    assert_eq!(panes[1].terminal.rows[0].wrapped, Some(10));
+    let session = crate::marker::Session::new(
+        display,
+        panes,
+        &crate::marker::Options::default(),
+    );
+    let targets = session.visible_targets();
+    assert!(targets.iter().any(|t| t.text == "src/new.rs"));
+    assert!(!targets.iter().any(|t| t.text.contains("old")));
+    assert!(
+        targets.iter().any(|t| t.text == "src/longer/file.rs"
+            && t.segments[0].start == p(0, 11))
+    );
 }

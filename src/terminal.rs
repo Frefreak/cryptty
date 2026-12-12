@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub mod command_output;
 mod control;
@@ -699,6 +699,13 @@ impl Terminal {
             return;
         }
         self.clear_previews();
+        if cols != self.cols() {
+            // Only a pending automatic wrap advances the reflow anchor.
+            self.pending_wrap &= self.auto_wrap;
+            self.inactive.pending_wrap &= self.auto_wrap;
+            self.saved.pending_wrap &= self.saved.auto_wrap;
+            self.inactive.saved.pending_wrap &= self.inactive.saved.auto_wrap;
+        }
         if self.alternate {
             Self::resize_screen(&mut self.rows, &mut self.cursor, cols, rows);
             self.pending_wrap = false;
@@ -978,18 +985,49 @@ impl Terminal {
             if matches!(self.rows[y][x].content, Content::Continuation) {
                 x = x.saturating_sub(1);
             }
+            let cols = self.cols();
             if let Content::Text { text, .. } =
                 &mut self.rows[y].cell_mut(x).content
             {
                 let end = x + text.columns();
                 text.push_combining(ch);
+                if ch == '\u{fe0f}'
+                    && text.columns() == 1
+                    && text.chars().collect::<String>().width() == 2
+                    && cols >= 2
+                    && (x + 1 < cols || self.auto_wrap)
+                {
+                    text.base = Character::Wide(text.base());
+                    let cell = std::mem::replace(
+                        self.rows[y].cell_mut(x),
+                        Cell::blank(self.style),
+                    );
+                    // Replay the base and selector as a single wide glyph.
+                    self.touch_previews(y..y + 1, x..end);
+                    self.cursor.0 = x;
+                    self.pending_wrap = false;
+                    self.put_cell(cell, 2, 1);
+                    return;
+                }
                 self.touch_previews(y..y + 1, x..end);
             }
             return;
         }
+        let cell = Cell {
+            content: Content::Text {
+                text: CellText::new(ch, width == 2),
+            },
+            style: self.style,
+            hyperlink: self.hyperlink.clone(),
+        };
+        self.put_cell(cell, width, 0);
+    }
+
+    fn put_cell(&mut self, cell: Cell, width: usize, mut inserted: usize) {
         if self.pending_wrap || (width == 2 && self.cursor.0 + 1 == self.cols())
         {
             if self.auto_wrap {
+                inserted = 0;
                 let end = if self.pending_wrap {
                     self.cols()
                 } else {
@@ -1019,7 +1057,9 @@ impl Terminal {
         }
         let (x, y) = self.cursor;
         if self.insert_mode {
-            self.insert_characters(width);
+            self.cursor.0 += inserted;
+            self.insert_characters(width - inserted);
+            self.cursor.0 = x;
         }
         for col in x..x + width {
             if !matches!(
@@ -1030,14 +1070,16 @@ impl Terminal {
             }
         }
         let row = &mut self.rows[y];
-        row.write_text(x, ch, width == 2, &self.style, &self.hyperlink);
         if width == 2 {
-            row.write_continuation(x + 1, &self.style, &self.hyperlink);
+            row.write_continuation(x + 1, &cell.style, &cell.hyperlink);
         }
+        row.set(x, cell);
         self.touch_previews(y..y + 1, x..x + width);
         if x + width >= self.cols() {
             self.cursor.0 = self.cols() - 1;
-            self.pending_wrap = self.auto_wrap;
+            // Combining marks still belong to the last cell with DECAWM off.
+            // The next printable character checks auto_wrap before moving.
+            self.pending_wrap = true;
         } else {
             self.cursor.0 += width;
         }

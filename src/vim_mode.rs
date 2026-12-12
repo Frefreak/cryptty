@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use cryptty::input::kitty::KeyInput;
 use cryptty::terminal::Terminal;
-use cryptty::tmux::TextSnapshot;
+use cryptty::tmux::{SnapshotPolicy, TextSnapshot};
 use cryptty::vim::{Action, Key, Session};
 use winit::event::ElementState;
 use winit::keyboard::{Key as WindowKey, ModifiersState, NamedKey};
@@ -224,14 +224,18 @@ impl View {
             (self.terminal.cols(), self.terminal.rows.len()),
             now,
         );
-        if !loading {
+        let Mode::Loading { kind, .. } = mode else {
             return;
-        }
+        };
         if mode.deadline().is_some_and(|t| t <= now) {
             self.fail_mode_capture("capture timed out after 3 seconds");
             return;
         }
-        let panes = match self.tmux.text(mode.screen()) {
+        let policy = match kind {
+            Kind::Vim => SnapshotPolicy::RequireMatch,
+            Kind::Marker => SnapshotPolicy::UseFrozenRows,
+        };
+        let panes = match self.tmux.text(mode.screen(), policy) {
             TextSnapshot::Pending => return,
             TextSnapshot::Unavailable => Vec::new(),
             TextSnapshot::Failed(reason) | TextSnapshot::Changed(reason) => {
