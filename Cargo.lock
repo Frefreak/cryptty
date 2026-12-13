@@ -1979,8 +1979,6 @@ dependencies = [
 [[package]]
 name = "ratex-unicode-font"
 version = "0.1.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b6ff8cf7f5e091b741bad835485932287f47edbdff21bed6b1b6f575ac1bd72"
 dependencies = [
  "fontdb",
  "system-fonts",

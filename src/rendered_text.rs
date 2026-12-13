@@ -180,6 +180,31 @@ mod tests {
     }
 
     #[test]
+    fn renders_chinese_labels_with_system_noto() {
+        if std::env::var_os("RATEX_UNICODE_FONT").is_some() {
+            return;
+        }
+        let mut fonts = fontdb::Database::new();
+        fonts.load_system_fonts();
+        let query = fontdb::Query {
+            families: &[fontdb::Family::Name("Noto Sans CJK SC")],
+            ..Default::default()
+        };
+        if fonts.query(&query).is_none() {
+            return;
+        }
+
+        for label in "房价面积卧室数预测误差惩罚项".chars() {
+            let mut screen = Terminal::new(80, 5);
+            screen.feed(format!("\\[\r\n{label}\r\n\\]").as_bytes());
+            let blocks = previews(&screen, &Options::default());
+            assert_eq!(blocks.len(), 1);
+            let pixels = &blocks[0].image.rgba;
+            assert!(pixels.chunks_exact(4).any(|p| p[3] > 0), "{label}");
+        }
+    }
+
+    #[test]
     fn fits_indented_source_and_leaves_other_lines_untouched() {
         let mut screen = Terminal::new(80, 14);
         let formula = r"a\equiv(u_1-u_2)(v_2-v_1)^{-1}\pmod\ell.";

@@ -230,8 +230,11 @@ Writing to or erasing cells inside a preview dismisses it, even when the
 new text is identical. Scrolling its rows also dismisses it.
 
 The shortcut uses the focused pane on the local default tmux server and
-the visible terminal grid in a plain Cryptty window. Fonts ship with
-Cryptty. To rebind it, use the keyboard action `ToggleRenderedText`.
+the visible terminal grid in a plain Cryptty window. Math fonts ship with
+Cryptty. For Chinese labels, previews prefer an installed Simplified Chinese
+font such as Noto Sans CJK SC. Set `RATEX_UNICODE_FONT` to a font file path
+to override this choice. For a collection, append `#` and the family name.
+To rebind the shortcut, use the keyboard action `ToggleRenderedText`.
 The default format list is `rendered_text: {enabled: [latex]}`. Set
 `enabled: []` to disable previews.
 

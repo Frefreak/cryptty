@@ -73,3 +73,4 @@ fontdb = "0.23"
 
 [patch.crates-io]
 crossfont = { path = "vendor/crossfont" }
+ratex-unicode-font = { path = "vendor/ratex-unicode-font" }
