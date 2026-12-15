@@ -229,14 +229,13 @@ the picker. Ctrl+U clears the filter. The binding action is `AgentPicker`.
 ```yaml
 agents:
   programs: [codex, claude, agy]
-  monitor: [codex]
 ```
 
-`programs` controls the list. `monitor` selects foreground programs whose
-OSC 7501 messages Cryptty reads in the attached session. Cryptty recognizes
-`agentdeck codex` and scripts launched through Node or Bun. Set `monitor: []`
-to disable background monitoring while keeping the picker available.
-Reload with Ctrl+Shift+R.
+`programs` lists the foreground programs to show in the picker. Cryptty
+monitors those programs for OSC 7501 in the attached session. It recognizes
+`agentdeck codex` and scripts launched through Node or Bun. An empty list
+disables monitoring and leaves the picker empty. Remove `agents.monitor`
+from older configurations before reloading with Ctrl+Shift+R.
 
 The control client starts with `no-output`. While any monitored job runs,
 Cryptty requests output for those panes and mutes the others. A new pane

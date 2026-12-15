@@ -41,10 +41,8 @@ keyboard:
       modifiers: [Control, Shift]
       action: ToggleRenderedText
 agents:
-  # Foreground programs shown in the tmux picker.
+  # Foreground programs to list in tmux and monitor for OSC 7501.
   programs: [codex, claude, agy]
-  # Collect OSC 7501 for these programs. An empty list disables monitoring.
-  monitor: [codex]
 rendered_text:
   enabled: [latex]
 markers:

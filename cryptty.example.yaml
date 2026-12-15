@@ -41,7 +41,6 @@ colors:
 # tmux picker and OSC 7501 monitoring
 # agents:
 #   programs: [codex, claude, agy]
-#   monitor: [codex]  # [] disables background monitoring
 
 # keyboard:
 #   bindings:

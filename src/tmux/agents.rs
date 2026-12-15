@@ -24,14 +24,12 @@ pub use status::Status;
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
     pub programs: Vec<String>,
-    pub monitor: Vec<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             programs: ["codex", "claude", "agy"].map(String::from).into(),
-            monitor: vec!["codex".into()],
         }
     }
 }

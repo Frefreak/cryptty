@@ -127,7 +127,6 @@ fn real_tmux_filters_agents_and_acknowledges_the_whole_window() {
     let (tx, input) = mpsc::channel();
     let options = Options {
         programs: vec!["cat".into()],
-        monitor: vec!["cat".into()],
     };
     let watcher =
         monitor::Watcher::new(server.clone(), tty.clone(), options, tx.clone());

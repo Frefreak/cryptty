@@ -188,7 +188,7 @@ impl Session {
         for pane in &panes {
             if pane.target.session == self.id
                 && let Some(p) = processes.get(&pane.pid)
-                && options.monitor.contains(&p.name)
+                && options.programs.contains(&p.name)
             {
                 wanted.insert(
                     pane.target.pane.clone(),
@@ -353,7 +353,7 @@ impl Watcher {
                 Err(RecvTimeoutError::Timeout) => (),
             }
             let visible = output.is_some();
-            if !visible && self.options.monitor.is_empty() {
+            if !visible && self.options.programs.is_empty() {
                 self.session = None;
                 continue;
             }

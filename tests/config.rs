@@ -33,18 +33,17 @@ fn option_as_alt_defaults_and_explicit_modes_parse() {
 }
 
 #[test]
-fn agent_picker_binding_and_output_filter_are_independent() {
+fn agent_picker_binding_and_programs() {
     use winit::keyboard::{Key, ModifiersState as M, NamedKey};
     let default = Config::default();
     let key = Key::Character("a".into());
     let mods = M::CONTROL | M::SHIFT;
     assert!(default.keyboard.opens_agent_picker(&key, mods));
     assert!(!default.keyboard.opens_agent_picker(&key, M::CONTROL));
-    assert_eq!(default.agents.monitor, ["codex"]);
     assert_eq!(default.agents.programs, ["codex", "claude", "agy"]);
 
     let config = Config::parse(
-        "keyboard:\n  bindings: [{key: F8, action: AgentPicker}]\nagents: {monitor: []}",
+        "keyboard:\n  bindings: [{key: F8, action: AgentPicker}]\nagents: {programs: []}",
     ).unwrap();
     assert!(!config.keyboard.opens_agent_picker(&key, mods));
     assert!(
@@ -52,8 +51,8 @@ fn agent_picker_binding_and_output_filter_are_independent() {
             .keyboard
             .opens_agent_picker(&Key::Named(NamedKey::F8), M::empty())
     );
-    assert!(config.agents.monitor.is_empty());
-    assert_eq!(config.agents.programs, default.agents.programs);
+    assert!(config.agents.programs.is_empty());
+    assert!(Config::parse("agents: {monitor: [codex]}").is_err());
 }
 
 #[test]
