@@ -363,7 +363,21 @@ pub(super) fn build(
         let [x, y, w, h] = rect.bounds;
         scene.solid_alpha(x, y, w, h, rect.color, rect.alpha);
     }
-    if let Some(layout) = scene
+    if let Some(panel) = scene.renderer.picker.clone() {
+        for rect in &panel.rects {
+            let [x, y, w, h] = rect.bounds;
+            scene.solid_alpha(x, y, w, h, rect.color, rect.alpha);
+        }
+        for &(ch, col, row, columns, color) in &panel.glyphs {
+            scene.glyph(
+                ch,
+                FontStyle::default(),
+                (col, row),
+                columns,
+                color,
+            )?;
+        }
+    } else if let Some(layout) = scene
         .renderer
         .overlay_layout((size.0 as usize, size.1 as usize))
     {

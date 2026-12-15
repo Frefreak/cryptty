@@ -21,6 +21,7 @@ use winit::event_loop::{
 use winit::keyboard::ModifiersState;
 use winit::window::{CursorIcon, Window, WindowId};
 
+mod agent_picker;
 mod diagnostics;
 mod display;
 mod interaction;
@@ -44,6 +45,8 @@ struct View {
     terminal: Terminal,
     pty: pty::Pty,
     tmux: tmux::Integration,
+    agents: tmux::agents::Agents,
+    picker: Option<tmux::agents::Picker>,
     vim: Option<vim_mode::Mode>,
     modifiers: ModifiersState,
     keyboard_input: keyboard_input::State,
@@ -137,6 +140,15 @@ impl App {
         let tmux = tmux::Integration::new(pty.tty_name(), move || {
             let _ = proxy.send_event(());
         });
+        let proxy = self.proxy.clone();
+        let agents = tmux::agents::Agents::new(
+            pty.tty_name(),
+            pty.child_pid(),
+            self.config.agents.clone(),
+            move || {
+                let _ = proxy.send_event(());
+            },
+        );
         self.view = Some(View {
             display,
             window,
@@ -144,6 +156,8 @@ impl App {
             terminal,
             pty,
             tmux,
+            agents,
+            picker: None,
             vim: None,
             modifiers: ModifiersState::empty(),
             keyboard_input: keyboard_input::State::default(),
@@ -251,9 +265,10 @@ impl View {
 
     fn draw(&mut self) -> Result<()> {
         let now = Instant::now();
-        if (self.vim.is_none()
-            && self.terminal.synchronized_until().is_some_and(|t| t > now))
-            || self.redraw.deadline().is_some_and(|t| t > now)
+        if self.picker.is_none()
+            && ((self.vim.is_none()
+                && self.terminal.synchronized_until().is_some_and(|t| t > now))
+                || self.redraw.deadline().is_some_and(|t| t > now))
         {
             return Ok(());
         }
@@ -264,23 +279,36 @@ impl View {
         };
         self.renderer.set_marker_options(&self.markers);
         self.renderer.set_markers(targets);
+        let size = self.window.inner_size();
+        let progress = self.picker.as_ref().map_or(1.0, |p| p.progress());
+        let cursor = self.renderer.set_picker(
+            self.picker.as_ref(),
+            self.terminal.theme(),
+            (size.width, size.height),
+            &self.preedit,
+            progress,
+        );
         self.display.draw(
             &self.window,
             &mut self.renderer,
             self.vim
                 .as_ref()
                 .map_or(&self.terminal, |mode| mode.screen()),
-            &self.preedit,
-            request_frame_callback,
+            if cursor.is_some() { "" } else { &self.preedit },
+            request_frame_callback || cursor.is_some(),
         )?;
+        if progress < 1.0 {
+            self.window.request_redraw();
+        }
         self.redraw.presented(
             Instant::now(),
             self.display.frame_interval(&self.window),
         );
-        let (x, y) = self
-            .vim
-            .as_ref()
-            .map_or(self.terminal.cursor, |mode| mode.screen().cursor);
+        let (x, y) = cursor.unwrap_or_else(|| {
+            self.vim
+                .as_ref()
+                .map_or(self.terminal.cursor, |mode| mode.screen().cursor)
+        });
         let (left, top) = self.renderer.cell_origin(x, y);
         self.window.set_ime_cursor_area(
             PhysicalPosition::new(left as i32, top as i32),
@@ -351,6 +379,12 @@ impl View {
                 self.pointer_moved(position.x, position.y)?;
             }
             WindowEvent::CursorLeft { .. } => self.pointer_left(),
+            WindowEvent::MouseInput {
+                state: winit::event::ElementState::Pressed,
+                ..
+            }
+            | WindowEvent::MouseWheel { .. }
+                if self.picker.is_some() => {}
             WindowEvent::MouseInput { state, button, .. } => {
                 self.mouse_button(button, state)?;
                 self.refresh_pointer();
@@ -366,6 +400,12 @@ impl View {
                 self.window.request_redraw();
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
+                if let Some(picker) = &mut self.picker {
+                    self.preedit.clear();
+                    picker.type_text(&text);
+                    self.window.request_redraw();
+                    return Ok(());
+                }
                 if self.vim.is_some() {
                     self.preedit.clear();
                     for ch in text.chars() {
@@ -441,6 +481,7 @@ impl ApplicationHandler<()> for App {
                 return;
             }
         }
+        view.refresh_picker();
         view.pty.begin_output_batch();
         // Bound each batch so keyboard and window events can run under load.
         let mut changed = false;

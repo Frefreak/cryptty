@@ -151,6 +151,10 @@ impl Pty {
         Ok(true)
     }
 
+    pub fn child_pid(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
     pub fn tty_name(&self) -> Option<std::path::PathBuf> {
         self.master.tty_name()
     }

@@ -38,8 +38,16 @@ colors:
     cyan: "#a4ffff"
     white: "#ffffff"
 
+# tmux picker and OSC 7501 monitoring
+# agents:
+#   programs: [codex, claude, agy]
+#   monitor: [codex]  # [] disables background monitoring
+
 # keyboard:
 #   bindings:
+#     - key: a
+#       modifiers: [Control, Shift]
+#       action: AgentPicker
 #     - key: j
 #       modifiers: [Control, Shift]
 #       action: VimMode

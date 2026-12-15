@@ -1,4 +1,4 @@
-//! On-demand, pane-local text snapshots from a local tmux server.
+//! Pane-local text snapshots and agent sessions on a local tmux server.
 
 use std::path::Path;
 
@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 
 use crate::terminal::{Link, Position, Terminal, TextRange};
 
+pub mod agents;
 mod client;
 mod command_output;
 pub use command_output::last_command_output;

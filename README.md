@@ -218,6 +218,44 @@ Custom tmux sockets, remote servers, pane titles, and cropped viewports
 retain the original screen-based detection.
 Applications can copy text through OSC 52 to the system clipboard.
 
+### tmux agent picker
+
+Press **Ctrl+Shift+A** in a focused Cryptty window attached to the local
+default tmux server. Type to filter by task title, project, program, or
+location. Use ↑ and ↓ or Ctrl+P and Ctrl+N to select a pane. Enter switches
+the current client to that pane, including across sessions. Esc dismisses
+the picker. Ctrl+U clears the filter. The binding action is `AgentPicker`.
+
+```yaml
+agents:
+  programs: [codex, claude, agy]
+  monitor: [codex]
+```
+
+`programs` controls the list. `monitor` selects foreground programs whose
+OSC 7501 messages Cryptty reads in the attached session. Cryptty recognizes
+`agentdeck codex` and scripts launched through Node or Bun. Set `monitor: []`
+to disable background monitoring while keeping the picker available.
+Reload with Ctrl+Shift+R.
+
+The control client starts with `no-output`. While any monitored job runs,
+Cryptty requests output for those panes and mutes the others. A new pane
+can briefly send output before detection. Cryptty discards unrecognized
+output and retains only partial status messages. The picker leaves the
+status blank until it receives an event. tmux passthrough is unnecessary.
+
+For a status line, use the pane option `@cryptty_alert`. Unread values are
+`blocked`, `error`, or `done`. The companion `@cryptty_alert_pid` records the
+foreground job so a replacement process can retire an old alert. Switching
+to a window acknowledges all its panes and preserves their picker status. Other bell events
+keep the existing tmux style. This example colors a window if any pane is
+waiting for input.
+
+```tmux
+set -g window-status-format "\
+#{?#{P:#{?#{==:#{@cryptty_alert},blocked},1,}},#[bg=colour210],} #I:#P #W "
+```
+
 ### Math previews
 
 Press Ctrl+Shift+L to typeset visible LaTeX. Use `\( … \)` within prose

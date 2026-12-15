@@ -20,6 +20,17 @@ impl Keyboard {
         }
     }
 
+    pub fn opens_agent_picker(
+        &self,
+        key: &Key,
+        modifiers: ModifiersState,
+    ) -> bool {
+        matches!(
+            self.output_for(key, modifiers),
+            Some(Output::Action(Action::AgentPicker))
+        )
+    }
+
     pub fn enters_vim(&self, key: &Key, modifiers: ModifiersState) -> bool {
         matches!(
             self.output_for(key, modifiers),
@@ -71,6 +82,7 @@ impl Keyboard {
         }
         let Key::Character(ch) = key else { return None };
         let default = match ch.as_str() {
+            "a" => &Output::Action(Action::AgentPicker),
             "l" => &Output::Action(Action::ToggleRenderedText),
             "j" => &Output::Action(Action::VimMode),
             "m" => &Output::Action(Action::MarkerMode),
@@ -114,6 +126,7 @@ enum Output {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 enum Action {
+    AgentPicker,
     ToggleRenderedText,
     CopyCommandOutput,
     VimMode,

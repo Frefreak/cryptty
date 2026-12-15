@@ -26,6 +26,7 @@ pub struct Config {
     pub selection: Selection,
     pub command_output: OutputLimits,
     pub markers: crate::marker::Options,
+    pub agents: crate::tmux::agents::Options,
 }
 
 #[derive(Clone, Debug, Deserialize)]

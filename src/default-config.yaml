@@ -25,6 +25,9 @@ window:
     y: 2
 keyboard:
   bindings:
+    - key: a
+      modifiers: [Control, Shift]
+      action: AgentPicker
     - key: o
       modifiers: [Control, Shift]
       action: CopyCommandOutput
@@ -37,6 +40,11 @@ keyboard:
     - key: l
       modifiers: [Control, Shift]
       action: ToggleRenderedText
+agents:
+  # Foreground programs shown in the tmux picker.
+  programs: [codex, claude, agy]
+  # Collect OSC 7501 for these programs. An empty list disables monitoring.
+  monitor: [codex]
 rendered_text:
   enabled: [latex]
 markers:

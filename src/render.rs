@@ -14,6 +14,7 @@ mod font;
 #[path = "render/swash.rs"]
 mod font;
 
+mod agents;
 mod atlas;
 mod compositing;
 mod decoration;
@@ -58,6 +59,7 @@ pub struct Renderer {
     old_vim_mode: bool,
     tooltip: Option<tooltip::Tooltip>,
     notice: Option<String>,
+    picker: Option<std::sync::Arc<agents::Panel>>,
     markers: markers::Markers,
 }
 
@@ -106,6 +108,7 @@ impl Renderer {
             old_vim_mode: false,
             tooltip: None,
             notice: None,
+            picker: None,
             markers: markers::Markers::default(),
         })
     }
@@ -176,6 +179,7 @@ impl Renderer {
         }
         if self.tooltip.is_some()
             || self.notice.is_some()
+            || self.picker.is_some()
             || !self.markers.is_empty()
         {
             self.invalidate();
@@ -260,7 +264,22 @@ impl Renderer {
             let [x, y, w, h] = rect.bounds;
             self.solid_alpha(x, y, w, h, rect.color, rect.alpha);
         }
-        if let Some(layout) = self.overlay_layout((width, height)) {
+        if let Some(panel) = self.picker.clone() {
+            for rect in &panel.rects {
+                let [x, y, w, h] = rect.bounds;
+                self.solid_alpha(x, y, w, h, rect.color, rect.alpha);
+            }
+            for &(ch, col, row, columns, color) in &panel.glyphs {
+                self.paint_char(
+                    ch,
+                    FontStyle::default(),
+                    col,
+                    row,
+                    columns,
+                    color,
+                );
+            }
+        } else if let Some(layout) = self.overlay_layout((width, height)) {
             let (left, top) = self.cell_origin(layout.col, layout.row);
             let w = layout.cols * self.cell_width;
             let h = layout.rows * self.cell_height;

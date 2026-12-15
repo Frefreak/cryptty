@@ -69,6 +69,7 @@ impl View {
         self.font = config.font;
         self.padding = config.window.padding;
         self.keyboard = config.keyboard;
+        self.agents.configure(config.agents);
         self.command_history
             .configure(&config.markers.command_history);
         self.markers = config.markers;

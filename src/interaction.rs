@@ -111,6 +111,10 @@ impl Interaction {
 
     pub(super) fn reset_buttons(&mut self) {
         self.buttons = [false; 3];
+        self.cancel_pointer();
+    }
+
+    pub(super) fn cancel_pointer(&mut self) {
         self.last_motion = None;
         self.selection_anchor = None;
         self.clicks = Clicks::default();
@@ -203,7 +207,14 @@ impl View {
     }
 
     pub(super) fn refresh_pointer(&mut self) {
-        if self.vim.is_some() {
+        if self.picker.is_some() {
+            self.tmux.update(
+                false,
+                (self.terminal.cols(), self.terminal.rows.len()),
+                Instant::now(),
+            );
+        }
+        if self.vim.is_some() || self.picker.is_some() {
             self.interaction.hover.clear();
             if self.renderer.set_link_tooltip(None, (0, 0)) {
                 self.window.request_redraw();
@@ -412,7 +423,7 @@ impl View {
         self.interaction.pointer = (x, y);
         self.interaction.pointer_inside = true;
         self.refresh_pointer();
-        if self.vim.is_some() {
+        if self.vim.is_some() || self.picker.is_some() {
             return Ok(());
         }
         if let Some(anchor) = self.interaction.selection_anchor {
