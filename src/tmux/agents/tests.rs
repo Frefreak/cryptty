@@ -38,6 +38,21 @@ fn a_second_client_keeps_an_alert_until_the_job_changes() {
 }
 
 #[test]
+fn working_agent_keeps_the_pane_title_spinner() {
+    let process = Process {
+        pid: 42,
+        name: "codex".into(),
+    };
+    for title in ["⠋ 部署计划", "⠙ 部署计划"] {
+        let line = format!(
+            "$1\t@2\t%3\t42\t/dev/pts/8\t\t\tmain:2.3\tapp\t{title} | app"
+        );
+        let row = Pane::parse(&line).unwrap().agent(&process, Status::Working);
+        assert_eq!(row.title, title);
+    }
+}
+
+#[test]
 fn picker_handles_unicode_resize_and_restores_terminal_pixels() {
     use crate::render::Renderer;
     use crate::terminal::Terminal;

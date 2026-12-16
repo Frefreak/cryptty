@@ -150,12 +150,6 @@ impl<'a> Pane<'a> {
                     title = task;
                 }
             }
-            if let Some((spinner, task)) = title.split_once(' ')
-                && spinner.chars().count() == 1
-                && "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(spinner)
-            {
-                title = task;
-            }
         }
         let title = if title.is_empty() || title == self.project {
             "(untitled)".into()

@@ -48,7 +48,7 @@ impl Panel {
         let fg = theme.foreground;
         let (icon, state, color) = match row.status {
             Status::Blocked => ("!", "Waiting", theme.palette[9]),
-            Status::Working => ("●", "Running", theme.palette[6]),
+            Status::Working => ("", "Running", theme.palette[6]),
             Status::Done => ("✓", "Done", theme.palette[2]),
             Status::Error => ("×", "Failed", theme.palette[1]),
             Status::Idle => ("·", "Idle", dim),
