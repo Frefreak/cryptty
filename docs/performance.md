@@ -424,7 +424,8 @@ profile-use build on the following invocation.
 Training opens an automatic-renderer window followed by a software-renderer
 window. Automatic mode exercises GPU rendering when a compatible adapter
 can initialize. The workload covers logs, SGR, Unicode, combining text,
-OSC 8, truecolor, erasure, and paced styled-screen updates. Cursor replies
+OSC 8, truecolor, erasure, redraws, streaming (with wraps in narrow windows),
+and partial updates in a simulated split terminal. Cursor replies
 synchronize each phase. A completion file confirms that the child workload
 finished before the script accepts the collected profile.
 
