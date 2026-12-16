@@ -68,10 +68,11 @@ impl Picker {
     }
 
     pub fn move_by(&mut self, delta: isize) {
-        self.selected = self
-            .selected
-            .saturating_add_signed(delta)
-            .min(self.hits.len().saturating_sub(1));
+        let len = self.hits.len();
+        if len > 0 {
+            let offset = delta.rem_euclid(len as isize) as usize;
+            self.selected = (self.selected + offset) % len;
+        }
     }
 
     pub fn type_text(&mut self, text: &str) {
@@ -134,6 +135,25 @@ mod tests {
             title: title.into(),
             status: Status::Unknown,
         }
+    }
+
+    #[test]
+    fn movement_wraps_within_filtered_rows() {
+        let mut picker = Picker::new(std::sync::mpsc::channel().1);
+        let a = row("%1", "日志甲");
+        let b = row("%2", "日志乙");
+        picker.update(vec![a.clone(), b.clone(), row("%3", "部署")]);
+        picker.type_text("日志");
+        picker.move_by(-1);
+        assert_eq!(picker.target(), Some(&b.target));
+        picker.move_by(1);
+        assert_eq!(picker.target(), Some(&a.target));
+        picker.type_text("甲");
+        picker.move_by(-1);
+        assert_eq!(picker.target(), Some(&a.target));
+        picker.type_text("乙");
+        picker.move_by(1);
+        assert_eq!(picker.target(), None);
     }
 
     #[test]

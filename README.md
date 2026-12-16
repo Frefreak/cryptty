@@ -222,7 +222,8 @@ Applications can copy text through OSC 52 to the system clipboard.
 
 Press **Ctrl+Shift+A** in a focused Cryptty window attached to the local
 default tmux server. Type to filter by task title, project, program, or
-location. Use ↑ and ↓ or Ctrl+P and Ctrl+N to select a pane. Enter switches
+location. Use ↑ and ↓ or Ctrl+P and Ctrl+N to select a pane. Navigation
+wraps at both ends of the filtered list. Enter switches
 the current client to that pane, including across sessions. Esc dismisses
 the picker. Ctrl+U clears the filter. The binding action is `AgentPicker`.
 
