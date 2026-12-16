@@ -121,8 +121,23 @@ fn automatic_links_and_markers_agree_on_prose_boundaries() {
 }
 
 #[test]
+fn non_ascii_host_leaves_no_automatic_link_or_marker() {
+    use cryptty::marker::{Options, Session};
+
+    let mut terminal = Terminal::new(40, 3);
+    terminal.feed("https://中文.example".as_bytes());
+    assert!(terminal.link_at(p(0, 0)).is_none());
+    let session = Session::new(
+        terminal.visible_snapshot(),
+        Vec::new(),
+        &Options::default(),
+    );
+    assert!(session.visible_targets().is_empty());
+}
+
+#[test]
 fn explicit_links_preserve_punctuation_in_the_uri() {
-    let uri = "https://example.com/a)，题为：";
+    let uri = "https://中文.example/a)，题为：";
     let mut terminal = Terminal::new(40, 3);
     terminal.feed(format!("\x1b]8;;{uri}\x07label\x1b]8;;\x07").as_bytes());
     assert_eq!(terminal.link_at(p(0, 2)).unwrap().uri, uri);

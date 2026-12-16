@@ -41,8 +41,11 @@ fn patterns() -> &'static [(Kind, Regex)] {
     static PATTERNS: OnceLock<Vec<(Kind, Regex)>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         [
-            (Kind::Url, r#"(?i)\b(?:https?|ftp|file|ssh)://[^\s<>\"']+"#),
-            (Kind::Path, r#"(?:[~.]?/|[A-Za-z]:[\\/])[^\s<>\"'|]+|[\pL\pN_.@-]+(?:/[^\s<>\"'|]+)+"#),
+            (Kind::Url, r#"(?i-u)\b(?:https?|ftp|file|ssh)://[[:graph:]--[<>"']]+"#),
+            (Kind::Path, concat!(
+                r#"(?:[~.]?/|\b[A-Za-z]:[\\/]|[A-Za-z0-9_.@-]+/)"#,
+                r#"[[:graph:]--[<>"'|]]+"#,
+            )),
             (Kind::Address, r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b|[0-9A-Fa-f:]*:[0-9A-Fa-f:]+(?:\.[0-9]+)*"),
             (Kind::Uuid, r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"),
             (Kind::Hash, r"\b[0-9a-fA-F]+\b"),
@@ -179,7 +182,10 @@ fn token_candidates(line: &Line, options: &Options) -> Vec<Candidate> {
                     range.end = range.start
                         + trim_token(text, *kind, &line.text[..range.start])
                             .len();
-                    if *kind == Kind::Path && range.len() < 2 {
+                    if *kind == Kind::Path
+                        && (range.len() < 2
+                            || &line.text[range.clone()] == "//")
+                    {
                         continue;
                     }
                 }

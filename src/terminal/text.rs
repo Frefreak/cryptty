@@ -300,6 +300,9 @@ impl Terminal {
                 })
                 .unwrap_or(tail.len());
             let uri = trim_url(&tail[..end]);
+            if uri.ends_with("://") {
+                continue;
+            }
             let end = start + uri.len();
             if start <= hovered && hovered < end {
                 let first = cells

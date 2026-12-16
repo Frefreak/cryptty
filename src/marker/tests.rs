@@ -592,11 +592,23 @@ fn styled_threshold_counts_unicode_and_internal_spaces() {
 }
 
 #[test]
-fn wrapped_unicode_path_preserves_combining_marks_and_coordinates() {
-    let s = session("./中文/e\u{301}.rs:12:4", 8, 4, Options::default());
-    assert_eq!(texts(&s), vec!["./中文/e\u{301}.rs"]);
-    assert_eq!(s.targets[0].segments.len(), 2);
-    assert_eq!(s.targets[0].segments[0].columns, 8);
+fn automatic_targets_stop_at_non_ascii_characters() {
+    let branch = "sample/feat/search-result-preview";
+    let path = "tmp/search-result-preview";
+    let input = format!(
+        "分支 \x1b[34m{branch}\x1b[0m，工作树\x1b[34m{path}\x1b[0m。尚未提交。"
+    );
+    let s = session(&input, 32, 6, Options::default());
+    assert_eq!(texts(&s), vec![branch, path]);
+
+    for (text, expected) in [
+        ("./src/abc.rs:12:4后文", "./src/abc.rs"),
+        ("https://example.com/abcé", "https://example.com/abc"),
+    ] {
+        let s = session(text, 8, 10, Options::default());
+        assert_eq!(texts(&s), vec![expected]);
+        assert_eq!(s.targets[0].segments[0].columns, 8);
+    }
 }
 
 #[test]
@@ -664,7 +676,7 @@ fn punctuation_and_url_internals_do_not_create_extra_targets() {
 fn parenthesized_paths_exclude_trailing_chinese_comma() {
     for path in [
         "/Users/even/cryptty/src/main.rs",
-        "./中文/a_(b).rs",
+        "./dir/a_(b).rs",
         "src/main.rs",
         r"C:\work\src\main.rs",
     ] {
@@ -690,7 +702,7 @@ fn styled_paths_exclude_trailing_delimiters() {
     for token in [
         "/tmp/test.yaml",
         "/home/carson/.config/agentdeck/phone-connection.txt",
-        "./中文/a_(b).rs",
+        "./dir/a_(b).rs",
         "https://example.com/a_(b)",
         "https://example.com/path_(x)",
     ] {
@@ -929,7 +941,7 @@ fn leap_requires_empty_prefix_and_later_s_still_copies() {
 #[test]
 fn prefix_dims_surroundings_and_backspace_restores_original_styles() {
     let text = (0..30)
-        .map(|n| format!("src/中文{n}.rs\r\n"))
+        .map(|n| format!("src/file{n}.rs\r\n"))
         .collect::<String>();
     let mut s = session(
         &format!("\x1b[7;2mcontext\x1b[0m\r\n{text}"),
@@ -998,8 +1010,8 @@ fn url_followed_by_unspaced_prose_stops_at_boundary() {
 fn prose_boundaries_preserve_balanced_and_encoded_token_content() {
     for token in [
         "https://example.com/a_(b_(c))?x=1,2",
-        "http://[::1]:8080/中文/%29%EF%BC%8C",
-        "./报告，终稿.md",
+        "http://[::1]:8080/dir/%29%EF%BC%8C",
+        "./report,final.md",
         "./dir_(draft)/file[1].rs:42:3",
     ] {
         for (open, close) in [("(", ")"), ("[", "]"), ("{", "}")] {
@@ -1015,6 +1027,7 @@ fn prose_boundaries_preserve_balanced_and_encoded_token_content() {
 
 #[test]
 fn prose_url_boundaries_do_not_split_file_names() {
-    let s = session("./报告，终稿.md ./foo)bar.rs", 80, 3, Options::default());
-    assert_eq!(texts(&s), vec!["./报告，终稿.md", "./foo)bar.rs"]);
+    let s =
+        session("./report,final.md ./foo)bar.rs", 80, 3, Options::default());
+    assert_eq!(texts(&s), vec!["./report,final.md", "./foo)bar.rs"]);
 }

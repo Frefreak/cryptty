@@ -19,7 +19,6 @@ fn trim_token<'a>(text: &'a str, kind: Kind, before: &str) -> &'a str {
         Some('(') => Some(')'),
         Some('[') => Some(']'),
         Some('{') => Some('}'),
-        Some('（') => Some('）'),
         _ => None,
     };
     let text = &text[..token_boundary(text, kind, closing)];
@@ -32,8 +31,11 @@ fn trim_token<'a>(text: &'a str, kind: Kind, before: &str) -> &'a str {
 }
 
 fn token_boundary(text: &str, kind: Kind, closing: Option<char>) -> usize {
-    let mut depth = [0usize; 4];
+    let mut depth = [0usize; 3];
     for (offset, ch) in text.char_indices() {
+        if !ch.is_ascii() {
+            return offset;
+        }
         if kind == Kind::Url
             && (ch.is_whitespace()
                 || ch.is_control()
@@ -48,12 +50,6 @@ fn token_boundary(text: &str, kind: Kind, closing: Option<char>) -> usize {
             ')' => (0, false),
             ']' => (1, false),
             '}' => (2, false),
-            '（' => (3, true),
-            '）' => (3, false),
-            '，' | '；' | '。' | '！' | '？' | '、' if kind == Kind::Url =>
-            {
-                return offset;
-            }
             _ => continue,
         };
         if opening {
@@ -87,8 +83,7 @@ fn trailing_punctuation(text: &str) -> usize {
             }
             _ => false,
         };
-        if !unmatched && !matches!(ch, ',' | '，' | ';' | '.' | ':' | '!' | '?')
-        {
+        if !unmatched && !matches!(ch, ',' | ';' | '.' | ':' | '!' | '?') {
             break;
         }
         end -= ch.len_utf8();
