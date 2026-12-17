@@ -135,11 +135,9 @@ fn quick_ctrl_click_opens_complete_tmux_url_and_reaps_helper() {
     let prefix = if std::env::var("CRYPTTY_TEST_SCHEME").unwrap() == "file" {
         "file:///tmp/"
     } else {
-        "https://example.com/"
+        "https://example.com/job/服务端/job/中台-后端/"
     };
     let uri = format!("{prefix}{}", "abcdefghij/".repeat(8));
-    let command = format!("printf '%s' '{uri}'; sleep 30");
-    tmux(&["split-window", "-h", "-t", "test", &command]);
 
     struct Check {
         proxy: winit::event_loop::EventLoopProxy<()>,
@@ -155,6 +153,8 @@ fn quick_ctrl_click_opens_complete_tmux_url_and_reaps_helper() {
     }
     impl ApplicationHandler<()> for Check {
         fn resumed(&mut self, events: &ActiveEventLoop) {
+            // Attach before printing so tmux wraps at the actual pane width.
+            let command = format!("printf '%s' '{}'; sleep 30", self.uri);
             let mut app = App {
                 view: None,
                 proxy: self.proxy.clone(),
@@ -165,6 +165,12 @@ fn quick_ctrl_click_opens_complete_tmux_url_and_reaps_helper() {
                     "attach-session",
                     "-t",
                     "test",
+                    ";",
+                    "split-window",
+                    "-h",
+                    "-t",
+                    "test",
+                    &command,
                 ]
                 .into_iter()
                 .map(Into::into)

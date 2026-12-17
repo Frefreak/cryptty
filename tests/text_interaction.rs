@@ -86,15 +86,30 @@ fn chinese_comma_after_parenthesized_url_is_excluded() {
 #[test]
 fn automatic_links_and_markers_agree_on_prose_boundaries() {
     use cryptty::marker::{Options, Session};
+    use unicode_width::UnicodeWidthStr;
 
     for uri in [
         "https://example.com/a_(b_(c))?x=1,2",
-        "http://[::1]:8080/a%29%EF%BC%8C",
+        "http://[::1]:8080/中文/%29%EF%BC%8C",
+        "http://ci.example:8080/job/服务端/job/中台-后端/616/console",
+        "https://example.com/café/abc后文",
+        "https://example.com/cafe\u{301}",
+        "https://example.com?搜索=中文",
+        "https://example.com#章节",
+        "file:///tmp/报告（终稿）.txt",
         "file:///tmp/report.txt",
     ] {
-        for suffix in ["),more", "，题为：", "）后文", "。后文", "'label"]
-        {
-            for cols in [18, 120] {
+        for suffix in [
+            "),more",
+            "，题为：",
+            "）后文",
+            "。后文",
+            "'label",
+            "”后文",
+            "」后文",
+            "│other",
+        ] {
+            for cols in [18, 29, 120] {
                 let mut terminal = Terminal::new(cols, 12);
                 terminal
                     .feed(format!("(\x1b[34m{uri}{suffix}\x1b[0m").as_bytes());
@@ -106,15 +121,23 @@ fn automatic_links_and_markers_agree_on_prose_boundaries() {
                 let targets = session.visible_targets();
                 assert_eq!(targets.len(), 1, "{uri}{suffix}");
                 assert_eq!(targets[0].text, uri);
-                for index in 1..=uri.len() {
-                    let link = terminal
-                        .link_at(p(index / cols, index % cols))
-                        .unwrap();
+                let segments = &targets[0].segments;
+                assert_eq!(
+                    segments.iter().map(|s| s.columns).sum::<usize>(),
+                    uri.width()
+                );
+                let mut pos = p(0, 1);
+                for _ in 0..uri.width() {
+                    let link = terminal.link_at(pos).unwrap();
                     assert_eq!(link.uri, uri);
                     assert_eq!(terminal.selected_text(link.range), uri);
+                    pos.col += 1;
+                    if pos.col == terminal.rows[pos.row].wrapped.unwrap_or(cols)
+                    {
+                        pos = p(pos.row + 1, 0);
+                    }
                 }
-                let end = uri.len() + 1;
-                assert!(terminal.link_at(p(end / cols, end % cols)).is_none());
+                assert!(terminal.link_at(pos).is_none());
             }
         }
     }

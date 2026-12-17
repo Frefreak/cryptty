@@ -571,8 +571,11 @@ cached history hints; predefined and configured names remain available.
   bold or a non-default foreground color. Trimmed phrases need at least
   `styled_min_length` Unicode characters (default `5`, counting spaces).
 
-Automatic URLs and paths stop at the first non-ASCII character. Explicit
-OSC 8 links retain their original URI.
+Automatic links and URL markers allow Unicode in paths, queries and
+fragments. A URL such as `https://ci.example/job/服务端/616/console` stays
+intact. Chinese punctuation such as `，` and `。` ends the URL. The host and
+standalone file paths still stop at the first non-ASCII character.
+Explicit OSC 8 links retain their original URI.
 
 URLs and paths discard trailing punctuation and unmatched closing brackets;
 balanced brackets remain part of the target.

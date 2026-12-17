@@ -41,7 +41,7 @@ fn patterns() -> &'static [(Kind, Regex)] {
     static PATTERNS: OnceLock<Vec<(Kind, Regex)>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         [
-            (Kind::Url, r#"(?i-u)\b(?:https?|ftp|file|ssh)://[[:graph:]--[<>"']]+"#),
+            (Kind::Url, r"(?i-u)\b(?:https?|ftp|file|ssh)://"),
             (Kind::Path, concat!(
                 r#"(?:[~.]?/|\b[A-Za-z]:[\\/]|[A-Za-z0-9_.@-]+/)"#,
                 r#"[[:graph:]--[<>"'|]]+"#,
@@ -174,20 +174,28 @@ fn recognize(
 fn token_candidates(line: &Line, options: &Options) -> Vec<Candidate> {
     let mut candidates = Vec::new();
     for (kind, pattern) in patterns() {
+        let mut url_end = 0;
         for hit in pattern.find_iter(&line.text) {
             let mut range = hit.range();
             let text = hit.as_str();
             match kind {
-                Kind::Url | Kind::Path => {
-                    range.end = range.start
-                        + trim_token(text, *kind, &line.text[..range.start])
-                            .len();
-                    if *kind == Kind::Path
-                        && (range.len() < 2
-                            || &line.text[range.clone()] == "//")
-                    {
+                Kind::Url => {
+                    // The pattern finds schemes, including nested redirects.
+                    if range.start < url_end {
                         continue;
                     }
+                    let rest = &line.text[range.start..];
+                    let url = crate::text_token::trim_url(rest);
+                    range.end = range.start + url.len();
+                    url_end = range.end;
+                }
+                Kind::Path => {
+                    let before = &line.text[..range.start];
+                    let path = crate::text_token::trim_path(text, before);
+                    if path.len() < 2 || path == "//" {
+                        continue;
+                    }
+                    range.end = range.start + path.len();
                 }
                 Kind::Address => {
                     if !address_boundaries(&line.text, &range)

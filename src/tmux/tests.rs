@@ -410,8 +410,9 @@ fn retained_short_wraps_keep_coordinates_and_text() {
             .unwrap();
     assert_eq!(terminal.rows[0].wrapped, Some(8));
     assert_eq!(terminal.rows[1].wrapped, None);
-    assert_eq!(terminal.link_at(p(1, 0)).unwrap().uri, "https://a/");
-    assert!(terminal.link_at(p(1, 2)).is_none());
+    for col in 0..4 {
+        assert_eq!(terminal.link_at(p(1, col)).unwrap().uri, "https://a/中");
+    }
 }
 
 #[test]

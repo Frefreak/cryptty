@@ -7,7 +7,15 @@ enum Kind {
 }
 
 pub(crate) fn trim_url(text: &str) -> &str {
-    trim_token(text, Kind::Url, "")
+    // Skip the scheme so the slashes in :// don't start the path.
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return "";
+    };
+    let rest = trim_token(rest, Kind::Url, "");
+    if rest.is_empty() {
+        return "";
+    }
+    &text[..scheme.len() + "://".len() + rest.len()]
 }
 
 pub(crate) fn trim_path<'a>(text: &'a str, before: &str) -> &'a str {
@@ -31,10 +39,17 @@ fn trim_token<'a>(text: &'a str, kind: Kind, before: &str) -> &'a str {
 }
 
 fn token_boundary(text: &str, kind: Kind, closing: Option<char>) -> usize {
-    let mut depth = [0usize; 3];
+    let mut depth = [0usize; 4];
+    let mut allow_unicode = false;
     for (offset, ch) in text.char_indices() {
         if !ch.is_ascii() {
-            return offset;
+            let pane_border = matches!(ch, '\u{2500}'..='\u{257f}');
+            if !allow_unicode
+                || pane_border
+                || "，。；：！？、“”‘’「」『』".contains(ch)
+            {
+                return offset;
+            }
         }
         if kind == Kind::Url
             && (ch.is_whitespace()
@@ -44,12 +59,18 @@ fn token_boundary(text: &str, kind: Kind, closing: Option<char>) -> usize {
             return offset;
         }
         let (index, opening) = match ch {
+            '/' | '?' | '#' if kind == Kind::Url => {
+                allow_unicode = true;
+                continue;
+            }
             '(' => (0, true),
             '[' => (1, true),
             '{' => (2, true),
             ')' => (0, false),
             ']' => (1, false),
             '}' => (2, false),
+            '（' => (3, true),
+            '）' => (3, false),
             _ => continue,
         };
         if opening {

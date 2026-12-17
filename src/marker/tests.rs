@@ -592,7 +592,7 @@ fn styled_threshold_counts_unicode_and_internal_spaces() {
 }
 
 #[test]
-fn automatic_targets_stop_at_non_ascii_characters() {
+fn paths_and_url_hosts_stop_at_non_ascii_characters() {
     let branch = "sample/feat/search-result-preview";
     let path = "tmp/search-result-preview";
     let input = format!(
@@ -603,12 +603,21 @@ fn automatic_targets_stop_at_non_ascii_characters() {
 
     for (text, expected) in [
         ("./src/abc.rs:12:4后文", "./src/abc.rs"),
-        ("https://example.com/abcé", "https://example.com/abc"),
+        ("https://example.com后文", "https://example.com"),
     ] {
         let s = session(text, 8, 10, Options::default());
         assert_eq!(texts(&s), vec![expected]);
         assert_eq!(s.targets[0].segments[0].columns, 8);
     }
+}
+
+#[test]
+fn punctuation_separates_adjacent_unicode_urls() {
+    let first = "https://example.com/abcé?next=https://ci.example/服务端";
+    let second = "https://example.com/报告";
+    let text = format!("见{first}，{second}。后文");
+    let s = session(&text, 24, 6, Options::default());
+    assert_eq!(texts(&s), vec![first, second]);
 }
 
 #[test]
