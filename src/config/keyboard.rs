@@ -38,6 +38,13 @@ impl Keyboard {
         )
     }
 
+    pub fn enters_media(&self, key: &Key, modifiers: ModifiersState) -> bool {
+        matches!(
+            self.output_for(key, modifiers),
+            Some(Output::Action(Action::MediaHints))
+        )
+    }
+
     pub fn enters_marker(&self, key: &Key, modifiers: ModifiersState) -> bool {
         matches!(
             self.output_for(key, modifiers),
@@ -85,6 +92,7 @@ impl Keyboard {
             "a" => &Output::Action(Action::AgentPicker),
             "l" => &Output::Action(Action::ToggleRenderedText),
             "j" => &Output::Action(Action::VimMode),
+            "e" => &Output::Action(Action::MediaHints),
             "m" => &Output::Action(Action::MarkerMode),
             "o" => &Output::Action(Action::CopyCommandOutput),
             _ => return None,
@@ -131,6 +139,7 @@ enum Action {
     CopyCommandOutput,
     VimMode,
     MarkerMode,
+    MediaHints,
 }
 
 #[derive(Deserialize)]

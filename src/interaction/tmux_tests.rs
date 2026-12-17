@@ -154,7 +154,13 @@ fn quick_ctrl_click_opens_complete_tmux_url_and_reaps_helper() {
     impl ApplicationHandler<()> for Check {
         fn resumed(&mut self, events: &ActiveEventLoop) {
             // Attach before printing so tmux wraps at the actual pane width.
-            let command = format!("printf '%s' '{}'; sleep 30", self.uri);
+            let dir = PathBuf::from(std::env::var_os("TMUX_TMPDIR").unwrap());
+            std::fs::write(dir.join("test clip.mp4"), []).unwrap();
+            let command = format!(
+                "cd '{}' && printf '%s\\n' '{}' '\"test clip.mp4\"'; sleep 30",
+                dir.display(),
+                self.uri
+            );
             let mut app = App {
                 view: None,
                 proxy: self.proxy.clone(),
@@ -260,7 +266,7 @@ fn quick_ctrl_click_opens_complete_tmux_url_and_reaps_helper() {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            assert_eq!(std::fs::read_to_string(opened).unwrap(), self.uri);
+            assert_eq!(std::fs::read_to_string(&opened).unwrap(), self.uri);
             assert!(view.interaction.pending_link.is_none());
             view.modifiers = ModifiersState::CONTROL;
             if std::env::var("CRYPTTY_TEST_MOUSE").unwrap() == "on" {
@@ -290,6 +296,39 @@ fn quick_ctrl_click_opens_complete_tmux_url_and_reaps_helper() {
             view.pointer_left();
             assert!(view.terminal.hovered_link.is_empty());
             assert!(!view.renderer.set_link_tooltip(None, (0, 0)));
+            // The same opener must receive a single pane-relative file.
+            std::fs::remove_file(&opened).unwrap();
+            let key = winit::keyboard::Key::Character("e".into());
+            let input = cryptty::input::kitty::KeyInput {
+                key: &key,
+                unmodified: key.clone(),
+                physical: winit::keyboard::KeyCode::KeyE.into(),
+                location: winit::keyboard::KeyLocation::Standard,
+                text: None,
+                modifiers: ModifiersState::CONTROL | ModifiersState::SHIFT,
+                locks: 0,
+                state: ElementState::Pressed,
+                repeat: false,
+            };
+            assert!(view.vim_input(&input));
+            while matches!(
+                view.vim,
+                Some(crate::vim_mode::Mode::Loading { .. })
+            ) {
+                assert!(Instant::now() < deadline);
+                view.refresh_vim();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            view.draw().unwrap();
+            view.vim_key(cryptty::vim::Key::Char('a'));
+            assert!(view.vim.is_none());
+            let expected = opened.with_file_name("test clip.mp4");
+            while std::fs::read_to_string(&opened).ok().as_deref()
+                != expected.to_str()
+            {
+                assert!(Instant::now() < deadline, "media open timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let size = (view.terminal.cols(), view.terminal.rows.len());
             view.tmux.update(
                 false,

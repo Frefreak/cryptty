@@ -62,7 +62,14 @@ pub struct Target {
     pub label: String,
 }
 
+#[derive(PartialEq)]
+enum Purpose {
+    Copy,
+    Media,
+}
+
 pub struct Session {
+    purpose: Purpose,
     pub screen: Terminal,
     base: Terminal,
     panes: Vec<PaneText>,
@@ -102,6 +109,7 @@ impl Session {
             target.label = label;
         }
         Self {
+            purpose: Purpose::Copy,
             base: screen.visible_snapshot(),
             screen,
             panes,
@@ -110,8 +118,30 @@ impl Session {
         }
     }
 
+    pub fn media(screen: Terminal, pane: PaneText) -> Self {
+        let mut targets = recognize::media(&pane);
+        let labels = labels::media(targets.len());
+        for (target, label) in targets.iter_mut().zip(labels) {
+            target.label = label;
+        }
+        let mut session = Self {
+            purpose: Purpose::Media,
+            base: screen.visible_snapshot(),
+            screen,
+            panes: vec![pane],
+            targets,
+            prefix: String::new(),
+        };
+        session.render();
+        session
+    }
+
+    fn is_media(&self) -> bool {
+        self.purpose == Purpose::Media
+    }
+
     pub fn starts_leap(&self, key: Key) -> bool {
-        key == Key::Char('s') && self.prefix.is_empty()
+        !self.is_media() && key == Key::Char('s') && self.prefix.is_empty()
     }
 
     pub fn into_vim(self) -> crate::vim::Session {
@@ -122,7 +152,7 @@ impl Session {
         self.screen = self.base.visible_snapshot();
         self.screen.vim_mode = true;
         self.screen.cursor_visible = false;
-        if self.prefix.is_empty() {
+        if self.prefix.is_empty() && !self.is_media() {
             return;
         }
         for (row, cells) in self.base.rows.iter().enumerate() {
@@ -173,6 +203,20 @@ impl Session {
     }
 
     pub fn status(&self) -> String {
+        if self.is_media() {
+            if self.targets.is_empty() {
+                return "MEDIA — no targets · Esc to exit".into();
+            }
+            return format!(
+                "MEDIA — {} targets · {}Esc to exit",
+                self.targets.len(),
+                if self.prefix.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} · ", self.prefix)
+                }
+            );
+        }
         if self.targets.is_empty() {
             "MARK — no targets · s to Leap · Esc to exit".into()
         } else if self.prefix.is_empty() {
@@ -195,7 +239,12 @@ impl Session {
                 if let Some(target) =
                     self.targets.iter().find(|target| target.label == next)
                 {
-                    return Action::Copy(target.text.clone());
+                    return match self.purpose {
+                        Purpose::Copy => Action::Copy(target.text.clone()),
+                        Purpose::Media => {
+                            Action::OpenMedia(target.text.clone().into())
+                        }
+                    };
                 }
                 if self.targets.iter().any(|t| t.label.starts_with(&next)) {
                     self.prefix = next;

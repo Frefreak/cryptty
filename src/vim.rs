@@ -48,6 +48,7 @@ pub enum Action {
     Stay,
     Exit,
     Copy(String),
+    OpenMedia(std::path::PathBuf),
 }
 
 pub struct Session {

@@ -61,6 +61,16 @@ pub(super) fn targets(
     options: &Options,
     history: &HashSet<String>,
 ) -> Vec<Target> {
+    scan(pane, true, |line| {
+        recognize(line, display, options, history)
+    })
+}
+
+fn scan(
+    pane: &PaneText,
+    join_commands: bool,
+    collect: impl Fn(&Line) -> Vec<Target>,
+) -> Vec<Target> {
     let mut result = Vec::new();
     let mut line = Line::default();
     for (row, cells) in pane.terminal.rows.iter().enumerate() {
@@ -82,7 +92,8 @@ pub(super) fn targets(
         }
         if cells.wrapped.is_none() {
             let end = line.text.trim_end_matches([' ', '\t']).len();
-            if row + 1 < pane.terminal.rows.len()
+            if join_commands
+                && row + 1 < pane.terminal.rows.len()
                 && continues_command(&line.text[..end])
             {
                 line.text.truncate(end);
@@ -90,11 +101,11 @@ pub(super) fn targets(
                 line.text.push('\n');
                 continue;
             }
-            result.extend(recognize(&line, display, options, history));
+            result.extend(collect(&line));
             line = Line::default();
         }
     }
-    result.extend(recognize(&line, display, options, history));
+    result.extend(collect(&line));
     result
 }
 
@@ -555,5 +566,57 @@ fn target(line: &Line, range: Range<usize>) -> Option<Target> {
         text: line.text[range].into(),
         segments,
         label: String::new(),
+    })
+}
+
+pub(super) fn media(pane: &PaneText) -> Vec<Target> {
+    static PATHS: OnceLock<Regex> = OnceLock::new();
+    let paths = PATHS.get_or_init(|| {
+        Regex::new(r#""([^"]+)"|'([^']+)'|(?:\\ |[^\s"'<>|\\，。：；])+"#)
+            .unwrap()
+    });
+    let cwd = pane.terminal.working_directory.as_deref();
+    scan(pane, false, |line| {
+        paths
+            .captures_iter(&line.text)
+            .filter_map(|caps| {
+                let quoted = caps.get(1).or_else(|| caps.get(2));
+                let token = quoted.unwrap_or(caps.get(0)?);
+                let mut text = token.as_str();
+                if quoted.is_none() {
+                    text = text.trim_matches([
+                        '‘', '’', '“', '”', '(', ')', '[', ']', '<', '>',
+                        '\x60', ',', ';', ':', '!', '。', '，',
+                    ]);
+                    if let Some((_, path)) = text.split_once("](") {
+                        text = path;
+                    }
+                    text = text.trim_end_matches('.');
+                }
+                if text.contains("://") {
+                    return None;
+                }
+                let decoded = text.replace("\\ ", " ");
+                let path = std::path::Path::new(&decoded);
+                match path.extension()?.to_str()?.to_ascii_lowercase().as_str()
+                {
+                    "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+                    | "avif" | "tif" | "tiff" | "heic" | "mp4" | "mkv"
+                    | "mov" | "webm" | "avi" | "m4v" | "mpg" | "mpeg" => (),
+                    _ => return None,
+                }
+                let absolute = if path.is_absolute() {
+                    path.to_owned()
+                } else if let Ok(rest) = path.strip_prefix("~") {
+                    std::env::home_dir()?.join(rest)
+                } else {
+                    cwd.filter(|dir| dir.is_absolute())?.join(path)
+                };
+                let start = token.start() + token.as_str().rfind(text)?;
+                let mut result = target(line, start..start + text.len())?;
+                result.text = absolute.to_str()?.to_owned();
+                Some(result)
+            })
+            .collect()
     })
 }

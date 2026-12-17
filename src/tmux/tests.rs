@@ -49,6 +49,7 @@ fn pane_links_and_highlights_stay_inside_their_rectangle() {
         display.feed(format!("\x1b[{};12H{line}", row + 2).as_bytes());
     }
     let snapshot = Snapshot {
+        focused: None,
         incomplete: None,
         size: (22, 6),
         panes: vec![CapturedPane::Application(PaneText {
@@ -262,6 +263,7 @@ fn real_tmux_split_recovers_url_and_tracks_layout_changes() {
 fn vim_snapshot_rejects_partial_pane_coverage() {
     let display = Terminal::new(10, 3);
     let snapshot = Snapshot {
+        focused: None,
         incomplete: Some("partial capture".into()),
         size: (10, 3),
         panes: vec![CapturedPane::Application(PaneText {
@@ -388,6 +390,7 @@ fn changed_snapshot_identifies_the_pane_without_logging_its_text() {
     let mut terminal = Terminal::new(5, 2);
     terminal.feed(b"secret");
     let snapshot = Snapshot {
+        focused: None,
         incomplete: None,
         size: (10, 3),
         panes: vec![CapturedPane::Application(PaneText {
@@ -444,6 +447,7 @@ fn marker_uses_frozen_cells_and_only_wraps_matching_neighbors() {
     let mut right = Terminal::new(10, 4);
     right.feed(b"src/longer/file.rs");
     let snapshot = Snapshot {
+        focused: None,
         incomplete: None,
         size: (21, 4),
         panes: vec![
@@ -477,4 +481,29 @@ fn marker_uses_frozen_cells_and_only_wraps_matching_neighbors() {
         targets.iter().any(|t| t.text == "src/longer/file.rs"
             && t.segments[0].start == p(0, 11))
     );
+}
+
+#[test]
+fn focused_media_ignores_an_unavailable_neighbour() {
+    let mut display = Terminal::new(32, 3);
+    display.feed(b"/other.png\x1b[1;17Hclip.mp4");
+    let snapshot = Snapshot {
+        focused: Some((0, "/work".into())),
+        incomplete: Some("other pane in tree-mode".into()),
+        size: (32, 3),
+        panes: vec![CapturedPane::Application(PaneText {
+            origin: p(0, 16),
+            terminal: Terminal::new(16, 3),
+        })],
+    };
+    let TextSnapshot::Ready(mut panes) =
+        snapshot.text(&display, SnapshotPolicy::FocusedRows)
+    else {
+        panic!("active pane must remain selectable");
+    };
+    let session = crate::marker::Session::media(display, panes.remove(0));
+    let targets = session.visible_targets();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].text, "/work/clip.mp4");
+    assert_eq!(targets[0].segments[0].start, p(0, 16));
 }

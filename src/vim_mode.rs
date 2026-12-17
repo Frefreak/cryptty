@@ -24,6 +24,7 @@ pub(super) enum Mode {
 pub(super) enum Kind {
     Vim,
     Marker,
+    Media,
 }
 
 impl Mode {
@@ -67,6 +68,7 @@ impl Mode {
             Self::Loading { kind, .. } => match kind {
                 Kind::Vim => "VIM — preparing".into(),
                 Kind::Marker => "MARK — preparing".into(),
+                Kind::Media => "MEDIA — preparing".into(),
             },
             Self::Active(session) => session.status(),
             Self::Marker(session) => session.status(),
@@ -125,12 +127,15 @@ impl View {
         let marker = self
             .keyboard
             .enters_marker(&input.unmodified, input.modifiers);
-        if marker && self.preedit.is_empty() {
+        let media = self
+            .keyboard
+            .enters_media(&input.unmodified, input.modifiers);
+        if (marker || media) && self.preedit.is_empty() {
             if input.state == ElementState::Pressed
                 && !input.repeat
                 && self.vim.is_none()
             {
-                self.enter_mode(Kind::Marker);
+                self.enter_mode(if media { Kind::Media } else { Kind::Marker });
             }
             return true;
         }
@@ -143,7 +148,7 @@ impl View {
                     self.vim,
                     Some(Mode::Marker(_))
                         | Some(Mode::Loading {
-                            kind: Kind::Marker,
+                            kind: Kind::Marker | Kind::Media,
                             ..
                         })
                 ) {
@@ -234,6 +239,7 @@ impl View {
         let policy = match kind {
             Kind::Vim => SnapshotPolicy::RequireMatch,
             Kind::Marker => SnapshotPolicy::UseFrozenRows,
+            Kind::Media => SnapshotPolicy::FocusedRows,
         };
         let panes = match self.tmux.text(mode.screen(), policy) {
             TextSnapshot::Pending => return,
@@ -252,6 +258,17 @@ impl View {
         };
         self.vim = Some(match kind {
             Kind::Vim => Mode::Active(Box::new(Session::new(*screen, panes))),
+            Kind::Media => {
+                let pane = panes.into_iter().next().unwrap_or_else(|| {
+                    cryptty::tmux::PaneText {
+                        origin: cryptty::terminal::Position { row: 0, col: 0 },
+                        terminal: screen.visible_snapshot(),
+                    }
+                });
+                Mode::Marker(Box::new(cryptty::marker::Session::media(
+                    *screen, pane,
+                )))
+            }
             Kind::Marker => {
                 Mode::Marker(Box::new(cryptty::marker::Session::with_history(
                     *screen,
@@ -284,6 +301,7 @@ impl View {
         let mode = match kind {
             Kind::Vim => "Vim",
             Kind::Marker => "Marker",
+            Kind::Media => "Media",
         };
         crate::diagnostics::mode_failure(
             mode,
@@ -300,6 +318,17 @@ impl View {
         self.vim = Some(mode);
         match action {
             Action::Exit => self.leave_vim(),
+            Action::OpenMedia(path) => {
+                self.leave_vim();
+                if path.is_absolute() && path.is_file() {
+                    crate::interaction::open_external(path.as_os_str());
+                } else {
+                    eprintln!(
+                        "Cryptty: media file unavailable: {}",
+                        path.display()
+                    );
+                }
+            }
             Action::Copy(text) => {
                 match self
                     .interaction

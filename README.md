@@ -450,6 +450,19 @@ this implementation.
 See [performance experiments and measurements](docs/performance.md).
 See [deferred work and follow-up notes](docs/roadmap.md).
 
+### Media hints
+
+Press Ctrl+Shift+E (External) to label local image and video paths in
+the visible pane. Type a label to open the file in the default application.
+Labels use the home row (a s d f g h j k l), with longer sequences for
+more than nine paths. Backspace removes a letter and Esc cancels.
+The keyboard action is `MediaHints`.
+
+Use absolute paths or ~/ paths. Relative paths use the focused tmux
+pane's current directory or the terminal's known working directory.
+Quote paths containing spaces or escape spaces with a backslash.
+Labels follow file extensions. Cryptty checks the selected file on open.
+
 ### Marker copy
 
 Press `Ctrl+Shift+M` to freeze the visible viewport and show copy labels.

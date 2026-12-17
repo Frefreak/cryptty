@@ -1040,3 +1040,58 @@ fn prose_url_boundaries_do_not_split_file_names() {
         session("./report,final.md ./foo)bar.rs", 80, 3, Options::default());
     assert_eq!(texts(&s), vec!["./report,final.md", "./foo)bar.rs"]);
 }
+
+#[test]
+fn media_hints_follow_wraps_and_use_the_pane_directory() {
+    let mut terminal = Terminal::new(16, 7);
+    terminal.working_directory = Some("/work".into());
+    terminal.feed("src/very-long-name.PNG\r\n'/tmp/图 2.mp4'\r\nhttps://a/b.jpg\r\nfile.txt".as_bytes());
+    let pane = PaneText {
+        origin: Position { row: 1, col: 5 },
+        terminal,
+    };
+    let mut session = Session::media(Terminal::new(32, 10), pane);
+    let targets = session.visible_targets();
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].label, "a");
+    assert_eq!(targets[0].segments.len(), 2);
+    assert_eq!(targets[0].segments[0].start, Position { row: 1, col: 5 });
+    assert_eq!(targets[0].text, "/work/src/very-long-name.PNG");
+    assert!(!session.starts_leap(Key::Char('s')));
+    assert!(
+        matches!(session.key(Key::Char('s')), Action::OpenMedia(path) if path == std::path::Path::new("/tmp/图 2.mp4"))
+    );
+}
+
+#[test]
+fn media_hints_filter_and_cancel_without_copying() {
+    let mut terminal = Terminal::new(80, 4);
+    terminal.feed(b"/1.jpg /2.jpg /3.jpg /4.jpg /5.jpg /6.jpg /7.jpg /8.jpg /9.jpg /10.jpg");
+    let mut session = Session::media(
+        terminal.visible_snapshot(),
+        PaneText {
+            origin: Position { row: 0, col: 0 },
+            terminal,
+        },
+    );
+    assert!(matches!(session.key(Key::Char('s')), Action::Stay));
+    assert_eq!(session.visible_targets().len(), 1);
+    assert!(matches!(session.key(Key::Backspace), Action::Stay));
+    assert_eq!(session.visible_targets().len(), 10);
+    assert!(matches!(session.key(Key::Escape), Action::Exit));
+}
+
+#[test]
+fn media_hints_preserve_escaped_spaces_and_markdown_paths() {
+    let mut terminal = Terminal::new(80, 3);
+    terminal.working_directory = Some("/work".into());
+    terminal.feed(r"/tmp/my\ photo.jpg ![demo](/tmp/clip.mov)".as_bytes());
+    let session = Session::media(
+        terminal.visible_snapshot(),
+        PaneText {
+            origin: Position { row: 0, col: 0 },
+            terminal,
+        },
+    );
+    assert_eq!(texts(&session), ["/tmp/my photo.jpg", "/tmp/clip.mov"]);
+}

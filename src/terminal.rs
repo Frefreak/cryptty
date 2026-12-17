@@ -597,6 +597,7 @@ impl Terminal {
         snapshot.cursor_visible = self.cursor_visible;
         snapshot.reverse_video = self.reverse_video;
         snapshot.title = self.title.clone();
+        snapshot.working_directory = self.working_directory.clone();
         snapshot
     }
 

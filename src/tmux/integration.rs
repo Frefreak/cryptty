@@ -348,6 +348,7 @@ mod tests {
             missing_binary: false,
             generation: request.generation,
             snapshot: Some(Snapshot {
+                focused: None,
                 incomplete: None,
                 size: (80, 24),
                 panes: Vec::new(),

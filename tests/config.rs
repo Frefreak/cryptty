@@ -763,3 +763,23 @@ fn command_output_limits_and_key_are_configurable() {
         M::CONTROL | M::SHIFT
     ));
 }
+
+#[test]
+fn media_hints_can_be_rebound_without_changing_copy_output() {
+    use winit::keyboard::{Key, ModifiersState as M};
+    let mods = M::CONTROL | M::SHIFT;
+    let cfg = Config::parse("").unwrap();
+    assert!(cfg.keyboard.enters_media(&Key::Character("e".into()), mods));
+    assert!(
+        cfg.keyboard
+            .copies_command_output(&Key::Character("o".into()), mods)
+    );
+    let cfg =
+        Config::parse("keyboard:\n  bindings: [{key: x, action: MediaHints}]")
+            .unwrap();
+    assert!(!cfg.keyboard.enters_media(&Key::Character("e".into()), mods));
+    assert!(
+        cfg.keyboard
+            .enters_media(&Key::Character("x".into()), M::empty())
+    );
+}

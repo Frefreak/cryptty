@@ -586,6 +586,10 @@ fn open_link(uri: &str) {
     if !supported_uri(uri) {
         return;
     }
+    open_external(uri.as_ref());
+}
+
+pub(crate) fn open_external(uri: &std::ffi::OsStr) {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -597,7 +601,7 @@ fn open_link(uri: &str) {
                 let _ = child.wait();
             });
         }
-        Err(error) => eprintln!("Cryptty: cannot open hyperlink: {error}"),
+        Err(error) => eprintln!("Cryptty: cannot open resource: {error}"),
     }
 }
 

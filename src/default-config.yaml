@@ -34,6 +34,9 @@ keyboard:
     - key: j
       modifiers: [Control, Shift]
       action: VimMode
+    - key: e
+      modifiers: [Control, Shift]
+      action: MediaHints
     - key: m
       modifiers: [Control, Shift]
       action: MarkerMode

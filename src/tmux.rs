@@ -27,7 +27,7 @@ const CLIENT_FORMAT: &str = concat!(
 const PANE_FORMAT: &str = concat!(
     "#{pane_id}\t#{pane_left}\t#{pane_top}\t",
     "#{pane_width}\t#{pane_height}\t#{pane_mode}\t#{pane_active}\t",
-    "#{scroll_position}",
+    "#{scroll_position}\t#{?pane_active,#{pane_current_path},}",
 );
 
 #[derive(Debug, PartialEq, Eq)]
@@ -104,6 +104,7 @@ impl From<Link> for ScreenLink {
 pub enum SnapshotPolicy {
     RequireMatch,
     UseFrozenRows,
+    FocusedRows,
 }
 
 pub enum TextSnapshot {
@@ -245,6 +246,7 @@ impl CapturedPane {
 }
 
 pub struct Snapshot {
+    focused: Option<(usize, std::path::PathBuf)>,
     incomplete: Option<String>,
     size: (usize, usize),
     panes: Vec<CapturedPane>,
@@ -252,7 +254,9 @@ pub struct Snapshot {
 
 impl Snapshot {
     fn text(&self, display: &Terminal, policy: SnapshotPolicy) -> TextSnapshot {
-        if let Some(reason) = &self.incomplete {
+        if policy != SnapshotPolicy::FocusedRows
+            && let Some(reason) = &self.incomplete
+        {
             return TextSnapshot::Changed(reason.clone());
         }
         let size = (display.cols(), display.rows.len());
@@ -262,6 +266,16 @@ impl Snapshot {
                 self.size,
                 self.panes.len(),
             ));
+        }
+        if policy == SnapshotPolicy::FocusedRows {
+            let Some((index, cwd)) = &self.focused else {
+                return TextSnapshot::Changed("missing focused pane".into());
+            };
+            let Some(mut pane) = self.panes[*index].visible(display) else {
+                return TextSnapshot::Changed("focused pane changed".into());
+            };
+            pane.terminal.working_directory = Some(cwd.clone());
+            return TextSnapshot::Ready(vec![pane]);
         }
         let mut panes = Vec::new();
         for captured in &self.panes {
@@ -321,11 +335,12 @@ impl Snapshot {
             .query(std::slice::from_ref(&pane_command))?
             .remove(0);
         let mut incomplete = None;
+        let mut active = None;
         let mut bounds = Vec::new();
         let mut commands = Vec::new();
         for line in metadata.lines() {
-            let fields: Vec<_> = line.split('\t').collect();
-            anyhow::ensure!(fields.len() == 8, "invalid tmux pane metadata");
+            let fields: Vec<_> = line.splitn(9, '\t').collect();
+            anyhow::ensure!(fields.len() == 9, "invalid tmux pane metadata");
             if (focused && fields[0] != client.pane)
                 || (client.zoomed && fields[6] != "1")
             {
@@ -369,6 +384,7 @@ impl Snapshot {
                 width,
                 height,
                 in_mode,
+                (fields[0] == client.pane).then(|| fields[8].into()),
             ));
             let mode = if in_mode {
                 let scroll = if fields[7].is_empty() {
@@ -396,12 +412,15 @@ impl Snapshot {
             "tmux layout changed during capture",
         );
         let mut panes = Vec::new();
-        for ((origin, width, height, in_mode), captures) in
+        for ((origin, width, height, in_mode, cwd), captures) in
             bounds.into_iter().zip(replies.chunks_exact(2))
         {
             if let Some(terminal) =
                 pane_terminal(width, height, &captures[0], &captures[1])
             {
+                if let Some(cwd) = cwd {
+                    active = Some((panes.len(), cwd));
+                }
                 let pane = PaneText { origin, terminal };
                 panes.push(if in_mode {
                     CapturedPane::CopyMode(pane)
@@ -417,6 +436,7 @@ impl Snapshot {
             }
         }
         Ok(Self {
+            focused: active,
             size,
             panes,
             incomplete,

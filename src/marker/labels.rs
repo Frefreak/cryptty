@@ -71,6 +71,24 @@ pub(super) fn generate(count: usize) -> Vec<String> {
         .collect()
 }
 
+pub(super) fn media(count: usize) -> Vec<String> {
+    const ROW: &[u8] = b"asdfghjkl";
+    let mut labels: Vec<_> =
+        ROW.iter().map(|&key| char::from(key).to_string()).collect();
+    while labels.len() < count {
+        labels = labels
+            .into_iter()
+            .flat_map(|prefix| {
+                ROW.iter()
+                    .map(move |&key| format!("{prefix}{}", char::from(key)))
+            })
+            .take(count)
+            .collect();
+    }
+    labels.truncate(count);
+    labels
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
