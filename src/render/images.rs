@@ -89,15 +89,24 @@ pub(super) fn tiles<'a>(
         let clip_top = (top + geometry.size.1 * p.clip.0).max(origin.1 as f32);
         let clip_bottom = (top + geometry.size.1 * p.clip.1)
             .min((origin.1 + cell.1).min(end.1) as f32);
-        if let Some(tile) = clipped_tile(
-            p.image,
-            p.layout.z,
-            image,
-            [left, top, geometry.size.0, geometry.size.1],
-            geometry.source,
-            [origin.0 as f32, clip_top, end.0 as f32, clip_bottom],
-        ) {
-            tiles.push(tile);
+        // A positioned image can straddle a tmux divider. Each side
+        // must have its own tile before the pane scroll transform.
+        let mut edges = [origin.0, end.0, end.0, end.0];
+        if let Some(doc) = &terminal.document {
+            edges[1] = (origin.0 + doc.left).min(end.0);
+            edges[2] = (edges[1] + doc.width).min(end.0);
+        }
+        for pair in edges.windows(2).take_while(|p| p[0] < end.0) {
+            if let Some(tile) = clipped_tile(
+                p.image,
+                p.layout.z,
+                image,
+                [left, top, geometry.size.0, geometry.size.1],
+                geometry.source,
+                [pair[0] as f32, clip_top, pair[1] as f32, clip_bottom],
+            ) {
+                tiles.push(tile);
+            }
         }
     }
     for (index, block) in terminal.rendered_blocks.iter().enumerate() {
@@ -127,7 +136,7 @@ pub(super) fn tiles<'a>(
     tiles
 }
 
-fn clipped_tile(
+pub(super) fn clipped_tile(
     id: u64,
     z: i32,
     image: &Arc<Raster>,
@@ -180,10 +189,15 @@ pub(super) fn prepare(
             .images
             .get(id)
             .or_else(|| {
-                terminal
-                    .rendered_blocks
-                    .get((u64::MAX - id) as usize)
-                    .map(|block| &block.image)
+                let index = usize::try_from(u64::MAX - id).ok()?;
+                let blocks = &terminal.rendered_blocks;
+                if let Some(block) = blocks.get(index) {
+                    return Some(&block.image);
+                }
+                let doc = terminal.document.as_ref()?;
+                doc.pictures
+                    .get(index - blocks.len())
+                    .map(|(_, image)| image)
             })
             .is_some_and(|image| Arc::ptr_eq(image, &cached.source))
     });

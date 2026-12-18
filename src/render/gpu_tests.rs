@@ -222,7 +222,7 @@ fn gpu_pixels_match_software_across_resize_and_font_changes() {
             foreground: 0xffffff,
         };
         terminal.rendered_blocks = crate::rendered_text::render(
-            pane,
+            &pane,
             &Default::default(),
             style,
             &|| true,
@@ -230,50 +230,12 @@ fn gpu_pixels_match_software_across_resize_and_font_changes() {
         .unwrap();
         assert_eq!(terminal.rendered_blocks.len(), 3);
         painter.clear_glyphs();
-        for (width, height, preedit, shape) in [
-            (1024, 1024, "", 2),
-            (640, 640, "", 4),
-            (640, 640, "", 8),
-            (256, 90, "", 8),
-            (1, 1, "", 8),
-            (384, 160, "测试", 2),
-            (256, 90, "", 6),
-            (1, 1, "中", 6),
-        ] {
-            if shape == 4 {
-                let mut theme = *terminal.theme();
-                theme.foreground = 0xbbaa99;
-                theme.background = 0x123456;
-                theme.palette[1] = 0x55aa77;
-                terminal.set_theme(theme);
-            }
-            terminal.feed(format!("\x1b[{shape} q").as_bytes());
-            terminal.vim_mode = shape == 8;
-            terminal.text_blink_phase = shape % 4;
-            terminal.selection = Some(TextRange::between(
-                Position { row: 0, col: 0 },
-                Position { row: 1, col: 5 },
-            ));
-            terminal.hovered_link = vec![TextRange::between(
-                Position { row: 2, col: 0 },
-                Position { row: 2, col: 10 },
-            )];
-            renderer.set_link_tooltip(
-                (shape == 6).then_some("file:///tmp/中文/test%20file.txt"),
-                (20, 3),
-            );
-            let targets = if shape == 8 {
-                crate::marker::Session::new(
-                    terminal.visible_snapshot(),
-                    Vec::new(),
-                    &crate::marker::Options::default(),
-                )
-                .visible_targets()
-            } else {
-                Vec::new()
-            };
-            renderer.set_markers(targets);
-            renderer.draw(&terminal, width, height, preedit);
+        let mut compare = |renderer: &mut Renderer,
+                           terminal: &Terminal,
+                           width: u32,
+                           height: u32,
+                           preedit: &str| {
+            renderer.draw(terminal, width, height, preedit);
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("pixel comparison"),
                 size: wgpu::Extent3d {
@@ -294,8 +256,8 @@ fn gpu_pixels_match_software_across_resize_and_font_changes() {
                     &device,
                     &queue,
                     &texture.create_view(&Default::default()),
-                    &mut renderer,
-                    &terminal,
+                    renderer,
+                    terminal,
                     (width, height),
                     preedit,
                 )
@@ -348,6 +310,71 @@ fn gpu_pixels_match_software_across_resize_and_font_changes() {
                     }
                 }
             }
+        };
+        for (width, height, preedit, shape) in [
+            (1024, 1024, "", 2),
+            (640, 640, "", 4),
+            (640, 640, "", 8),
+            (256, 90, "", 8),
+            (1, 1, "", 8),
+            (384, 160, "测试", 2),
+            (256, 90, "", 6),
+            (1, 1, "中", 6),
+        ] {
+            if shape == 4 {
+                let mut theme = *terminal.theme();
+                theme.foreground = 0xbbaa99;
+                theme.background = 0x123456;
+                theme.palette[1] = 0x55aa77;
+                terminal.set_theme(theme);
+            }
+            terminal.feed(format!("\x1b[{shape} q").as_bytes());
+            terminal.vim_mode = shape == 8;
+            terminal.text_blink_phase = shape % 4;
+            terminal.selection = Some(TextRange::between(
+                Position { row: 0, col: 0 },
+                Position { row: 1, col: 5 },
+            ));
+            terminal.hovered_link = vec![TextRange::between(
+                Position { row: 2, col: 0 },
+                Position { row: 2, col: 10 },
+            )];
+            renderer.set_link_tooltip(
+                (shape == 6).then_some("file:///tmp/中文/test%20file.txt"),
+                (20, 3),
+            );
+            let targets = if shape == 8 {
+                crate::marker::Session::new(
+                    terminal.visible_snapshot(),
+                    Vec::new(),
+                    &crate::marker::Options::default(),
+                )
+                .visible_targets()
+            } else {
+                Vec::new()
+            };
+            renderer.set_markers(targets);
+            compare(&mut renderer, &terminal, width, height, preedit);
+        }
+        let mut page = Terminal::new(36, 8);
+        page.cell_pixels = style.cell;
+        page.working_directory = Some(std::env::current_dir().unwrap());
+        page.feed(b"before \\(x^2\\)\r\n![](assets/cryptty-512.png)\r\nafter");
+        let pane = crate::tmux::PaneText {
+            origin: Position { row: 0, col: 0 },
+            terminal: page.visible_snapshot(),
+        };
+        let mut preview = crate::rendered_text::prepare(
+            page,
+            pane,
+            &Default::default(),
+            &|| true,
+        )
+        .unwrap()
+        .unwrap();
+        for delta in [7, isize::MAX] {
+            assert!(preview.scroll_preview(delta));
+            compare(&mut renderer, &preview, 1024, 768, "");
         }
     }
 }

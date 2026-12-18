@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
+mod document;
 mod latex;
+pub(crate) use document::Layout;
+pub use document::prepare;
 use serde::Deserialize;
 
 use crate::graphics::Raster;
@@ -21,7 +24,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            enabled: vec![Format::Latex],
+            enabled: vec![Format::Latex, Format::Image],
         }
     }
 }
@@ -30,6 +33,7 @@ impl Default for Options {
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Latex,
+    Image,
 }
 
 #[derive(Clone, Copy)]
@@ -53,77 +57,18 @@ impl Terminal {
             b.spans.get(row.checked_sub(b.origin.row)?).cloned()
         })
     }
-
-    pub fn preview_request_pending(&self) -> bool {
-        self.pending_preview_writes.is_some()
-    }
-
-    pub fn begin_preview_request(&mut self) {
-        self.pending_preview_writes =
-            Some(vec![false; self.cols() * self.rows.len()]);
-    }
-
-    pub fn clear_previews(&mut self) {
-        self.pending_preview_writes = None;
-        self.rendered_blocks.clear();
-    }
-
-    pub fn finish_preview_request(&mut self, mut blocks: Vec<Block>) {
-        let Some(writes) = self.pending_preview_writes.take() else {
-            return;
-        };
-        let width = self.cols();
-        blocks.retain(|block| {
-            block.spans.iter().enumerate().all(|(dy, span)| {
-                let offset = (block.origin.row + dy) * width;
-                !writes[offset + span.start..offset + span.end].contains(&true)
-            })
-        });
-        self.rendered_blocks = blocks;
-    }
-
-    #[inline]
-    pub(crate) fn touch_previews(
-        &mut self,
-        rows: std::ops::Range<usize>,
-        cols: std::ops::Range<usize>,
-    ) {
-        if !self.rendered_blocks.is_empty() {
-            self.rendered_blocks.retain(|b| {
-                let first = rows.start.saturating_sub(b.origin.row);
-                let end =
-                    rows.end.saturating_sub(b.origin.row).min(b.spans.len());
-                first >= end
-                    || b.spans[first..end]
-                        .iter()
-                        .all(|s| cols.end <= s.start || cols.start >= s.end)
-            });
-        }
-        let width = self.cols();
-        if let Some(writes) = &mut self.pending_preview_writes {
-            for y in rows {
-                let offset = y * width;
-                writes[offset + cols.start..offset + cols.end].fill(true);
-            }
-        }
-    }
 }
 
 pub fn render(
-    pane: PaneText,
+    pane: &PaneText,
     options: &Options,
     style: Style,
     current: &impl Fn() -> bool,
 ) -> Result<Vec<Block>> {
     let mut blocks = Vec::new();
     let mut first_error = None;
-    for (index, format) in options.enabled.iter().enumerate() {
-        if options.enabled[..index].contains(format) {
-            continue;
-        }
-        let candidates = match format {
-            Format::Latex => latex::formulas(&pane.terminal),
-        };
+    if options.enabled.contains(&Format::Latex) {
+        let candidates = latex::formulas(&pane.terminal);
         for formula in candidates {
             if !current() {
                 return Ok(Vec::new());
@@ -176,7 +121,7 @@ mod tests {
             origin: Position { row: 0, col: 0 },
             terminal: screen.visible_snapshot(),
         };
-        render(pane, options, STYLE, &|| true).unwrap()
+        render(&pane, options, STYLE, &|| true).unwrap()
     }
 
     #[test]
@@ -220,43 +165,6 @@ mod tests {
         assert_eq!(blocks[0].image.height, 3 * STYLE.cell.1);
         assert!(blocks[0].image.rgba.chunks_exact(4).any(|p| p[0] > 100));
         assert!(previews(&screen, &Options { enabled: vec![] }).is_empty());
-        screen.rendered_blocks = blocks;
-        screen.feed(b"\x1b[3;5Hx");
-        assert!(screen.rendered_blocks.is_empty());
-    }
-
-    #[test]
-    fn same_writes_and_scrolls_dismiss_only_the_affected_preview() {
-        for pending in [false, true] {
-            for (op, remaining) in [
-                ("\x1b[1;1Hx\x1b[1;30Hy", 2),
-                ("\x1b[1;7H\x1b[6n\x1b[?25l", 2),
-                ("\x1b[1;7Ha", 1),
-                ("\x1b[1;8H\x1b[X", 1),
-                ("\x1b[4;7r\x1b[S", 2),
-                ("\x1b[1;2r\x1b[S", 0),
-                ("\x1b[?1049h\x1b[?1049l", 0),
-                ("\x1bc", 0),
-            ] {
-                let mut t = Terminal::new(40, 8);
-                t.feed(br"    \(a b\) and \(y\)");
-                t.begin_preview_request();
-                let mut blocks = previews(&t, &Options::default());
-                assert_eq!(blocks.len(), 2);
-                if !pending {
-                    t.finish_preview_request(std::mem::take(&mut blocks));
-                }
-                t.feed(op.as_bytes());
-                if pending {
-                    t.finish_preview_request(blocks);
-                }
-                assert_eq!(
-                    t.rendered_blocks.len(),
-                    remaining,
-                    "{op:?}, pending={pending}"
-                );
-            }
-        }
     }
 
     #[test]
@@ -283,11 +191,6 @@ mod tests {
             }
             assert!(ink);
         }
-        t.rendered_blocks = blocks;
-        t.feed(b"\x1b[1;1Hx\x1b[2;15Hy");
-        assert_eq!(t.rendered_blocks.len(), 1);
-        t.feed(b"\x1b[2;1H\x1b[X");
-        assert!(t.rendered_blocks.is_empty());
     }
 
     #[test]

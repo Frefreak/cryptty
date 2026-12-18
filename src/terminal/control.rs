@@ -160,7 +160,6 @@ impl Terminal {
             }
             'P' => {
                 let count = n.min(self.cols() - x);
-                self.touch_shifted_cells(x, y);
                 let row = &mut self.rows[y];
                 row.wrapped = None;
                 row.materialized_mut()[x..].rotate_left(count);

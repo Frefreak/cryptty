@@ -164,14 +164,14 @@ impl Row {
         &mut self,
         mut range: std::ops::Range<usize>,
         style: impl Into<CellStyle>,
-    ) -> std::ops::Range<usize> {
+    ) {
         let style = style.into();
         if range.is_empty() {
-            return range;
+            return;
         }
         if range == (0..self.len()) {
             self.clear(style);
-            return range;
+            return;
         }
         let clears_wrap = range.end == self.len();
         if range.start > 0
@@ -197,7 +197,6 @@ impl Row {
         if clears_wrap {
             self.wrapped = None;
         }
-        range
     }
 
     #[inline(always)]
@@ -436,7 +435,7 @@ pub enum Effect {
 }
 
 pub struct Terminal {
-    pub(crate) pending_preview_writes: Option<Vec<bool>>,
+    pub(crate) document: Option<Box<crate::rendered_text::Layout>>,
     pub rendered_blocks: Vec<crate::rendered_text::Block>,
     pub graphics: crate::graphics::Graphics,
     image_stream: crate::graphics::stream::Stream,
@@ -517,7 +516,7 @@ impl Terminal {
         Self {
             graphics: Default::default(),
             image_stream: Default::default(),
-            pending_preview_writes: None,
+            document: None,
             rendered_blocks: Vec::new(),
             cell_pixels: (8, 16),
             word_characters: crate::config::Selection::default()
@@ -699,7 +698,7 @@ impl Terminal {
         if cols == self.cols() && rows == self.rows.len() {
             return;
         }
-        self.clear_previews();
+
         if cols != self.cols() {
             // Only a pending automatic wrap advances the reflow anchor.
             self.pending_wrap &= self.auto_wrap;
@@ -929,7 +928,7 @@ impl Terminal {
                 cell.hyperlink.clone_from(&self.hyperlink);
             }
             row.occupied = row.occupied.max(end);
-            self.touch_previews(y..y + 1, x..end);
+
             self.cursor.0 = end;
             self.preceding = Some(char::from(bytes[len - 1]));
             bytes = &bytes[len..];
@@ -951,7 +950,7 @@ impl Terminal {
             if width == 2 {
                 row.write_continuation(x + 1, &self.style, &self.hyperlink);
             }
-            self.touch_previews(y..y + 1, x..x + width);
+
             self.cursor.0 += width;
             return;
         }
@@ -966,7 +965,7 @@ impl Terminal {
             )
         {
             self.rows[y].write_text(x, ch, false, &self.style, &self.hyperlink);
-            self.touch_previews(y..y + 1, x..x + 1);
+
             self.cursor.0 += 1;
             return;
         }
@@ -990,7 +989,6 @@ impl Terminal {
             if let Content::Text { text, .. } =
                 &mut self.rows[y].cell_mut(x).content
             {
-                let end = x + text.columns();
                 text.push_combining(ch);
                 if ch == '\u{fe0f}'
                     && text.columns() == 1
@@ -1004,13 +1002,12 @@ impl Terminal {
                         Cell::blank(self.style),
                     );
                     // Replay the base and selector as a single wide glyph.
-                    self.touch_previews(y..y + 1, x..end);
+
                     self.cursor.0 = x;
                     self.pending_wrap = false;
                     self.put_cell(cell, 2, 1);
                     return;
                 }
-                self.touch_previews(y..y + 1, x..end);
             }
             return;
         }
@@ -1075,7 +1072,7 @@ impl Terminal {
             row.write_continuation(x + 1, &cell.style, &cell.hyperlink);
         }
         row.set(x, cell);
-        self.touch_previews(y..y + 1, x..x + width);
+
         if x + width >= self.cols() {
             self.cursor.0 = self.cols() - 1;
             // Combining marks still belong to the last cell with DECAWM off.
@@ -1092,13 +1089,11 @@ impl Terminal {
         }
         match &self.rows[y][x].content {
             Content::Continuation if x > 0 => {
-                self.touch_previews(y..y + 1, x - 1..x);
                 self.rows[y].set(x - 1, Cell::blank(self.style));
             }
             Content::Text { text }
                 if text.columns() == 2 && x + 1 < self.cols() =>
             {
-                self.touch_previews(y..y + 1, x + 1..x + 2);
                 self.rows[y].set(x + 1, Cell::blank(self.style));
             }
             _ => (),
@@ -1147,7 +1142,6 @@ impl Terminal {
     }
 
     fn rotate_rows(&mut self, top: usize, count: usize, up: bool) {
-        self.touch_previews(top..self.scroll_bottom + 1, 0..self.cols());
         if top == 0 && self.scroll_bottom + 1 == self.rows.len() {
             if up {
                 self.rows.rotate_left(count);
@@ -1259,7 +1253,7 @@ impl Terminal {
             return;
         }
         self.selection = None;
-        self.clear_previews();
+
         std::mem::swap(&mut self.rows, &mut self.inactive.rows);
         std::mem::swap(&mut self.graphics, &mut self.inactive.graphics);
         self.graphics.revision = self
@@ -1283,19 +1277,10 @@ impl Terminal {
         }
     }
 
-    fn touch_shifted_cells(&mut self, x: usize, y: usize) {
-        let split_wide =
-            matches!(self.rows[y][x].content, Content::Continuation);
-        self.touch_previews(
-            y..y + 1,
-            x.saturating_sub(usize::from(split_wide))..self.cols(),
-        );
-    }
-
     fn insert_characters(&mut self, count: usize) {
         let (x, y) = self.cursor;
         let count = count.min(self.cols() - x);
-        self.touch_shifted_cells(x, y);
+
         let row = &mut self.rows[y];
         row.wrapped = None;
         row.materialized_mut()[x..].rotate_right(count);
@@ -1305,8 +1290,7 @@ impl Terminal {
 
     fn erase_cells(&mut self, row: usize, range: std::ops::Range<usize>) {
         if !range.is_empty() {
-            let erased = self.rows[row].erase(range, self.style);
-            self.touch_previews(row..row + 1, erased);
+            self.rows[row].erase(range, self.style);
         }
     }
 

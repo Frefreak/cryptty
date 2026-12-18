@@ -208,6 +208,16 @@ impl Painter {
                 )
             })
             .collect();
+        if let Some(view) = renderer.viewport(terminal) {
+            tiles.retain_mut(|t| view.project(&mut t.rect, &mut t.uv));
+            tiles.extend(view.pictures(
+                terminal.rendered_blocks.len(),
+                (
+                    (size.0 as usize).saturating_sub(renderer.padding.0),
+                    (size.1 as usize).saturating_sub(renderer.padding.1),
+                ),
+            ));
+        }
         tiles.sort_by_key(|tile| (tile.z, tile.id));
         super::images::prepare(
             &mut self.images,

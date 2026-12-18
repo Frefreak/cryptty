@@ -1,0 +1,291 @@
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::{Result, ensure};
+use image::{RgbaImage, imageops};
+
+use super::{Format, Options, Style};
+use crate::graphics::{MAX_BYTES, Raster, decode_file};
+use crate::terminal::{Content, Terminal};
+use crate::tmux::PaneText;
+
+/// Positions are in pixels relative to the terminal grid, before padding.
+pub(crate) struct Layout {
+    pub left: usize,
+    pub top: usize,
+    pub width: usize,
+    pub height: usize,
+    pub rows: Vec<Option<usize>>,
+    pub pictures: Vec<(usize, Arc<Raster>)>,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+impl Terminal {
+    pub fn scroll_preview(&mut self, pixels: isize) -> bool {
+        let Some(layout) = self.document.as_mut() else {
+            return false;
+        };
+        let old = layout.offset;
+        layout.offset = old.saturating_add_signed(pixels).min(layout.limit);
+        old != layout.offset
+    }
+
+    pub fn preview_height(&self) -> usize {
+        self.document.as_ref().map_or(0, |layout| layout.height)
+    }
+}
+
+pub fn prepare(
+    mut screen: Terminal,
+    pane: PaneText,
+    options: &Options,
+    current: &impl Fn() -> bool,
+) -> Result<Option<Terminal>> {
+    let style = Style {
+        cell: screen.cell_pixels,
+        foreground: screen.colors(Default::default()).0,
+    };
+    if options.enabled.contains(&Format::Image) {
+        screen.document = layout(&pane, &screen, current).map(Box::new);
+    }
+    match super::render(&pane, options, style, current) {
+        Ok(blocks) => screen.rendered_blocks = blocks,
+        Err(error) if screen.document.is_none() => return Err(error),
+        Err(_) => (),
+    }
+    if screen.document.is_none() && screen.rendered_blocks.is_empty() {
+        return Ok(None);
+    }
+    screen.cursor_visible = false;
+    Ok(Some(screen))
+}
+
+fn reference(line: &str) -> Option<&str> {
+    let line = line.trim().strip_prefix("![")?.strip_suffix(')')?;
+    let (alt, path) = line.split_once("](")?;
+    if alt.contains(']') || path.contains("://") || path.contains("](") {
+        return None;
+    }
+    let mut depth = 0usize;
+    for c in path.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.checked_sub(1)?,
+            _ => (),
+        }
+    }
+    (depth == 0 && !path.is_empty()).then_some(path)
+}
+
+fn load(path: &str, cwd: Option<&Path>, width: usize) -> Result<Raster> {
+    let path = Path::new(path);
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else if let Ok(rest) = path.strip_prefix("~") {
+        std::env::home_dir()
+            .ok_or_else(|| anyhow::anyhow!("No home"))?
+            .join(rest)
+    } else {
+        cwd.filter(|p| p.is_absolute())
+            .ok_or_else(|| anyhow::anyhow!("No working directory"))?
+            .join(path)
+    };
+    let file = File::options()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_BYTES as u64,
+        "Invalid image file"
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    let image = decode_file(&bytes, image::guess_format(&bytes)?)?;
+    if image.width as usize <= width {
+        return Ok(image);
+    }
+    let height = (image.height as usize * width / image.width as usize).max(1);
+    let pixels =
+        RgbaImage::from_raw(image.width, image.height, image.rgba).unwrap();
+    let resized = imageops::resize(
+        &pixels,
+        width as u32,
+        height as u32,
+        imageops::Triangle,
+    );
+    Ok(Raster {
+        width: resized.width(),
+        height: resized.height(),
+        rgba: resized.into_raw(),
+    })
+}
+
+fn layout(
+    pane: &PaneText,
+    screen: &Terminal,
+    current: &impl Fn() -> bool,
+) -> Option<Layout> {
+    let cell = screen.cell_pixels;
+    let (cw, ch) = (cell.0 as usize, cell.1 as usize);
+    let terminal = &pane.terminal;
+    let width = terminal.cols() * cw;
+    let height = terminal.rows.len() * ch;
+    let left = pane.origin.col * cw;
+    let top = pane.origin.row * ch;
+    let mut rows = vec![None; terminal.rows.len()];
+    let mut pictures = Vec::new();
+    let mut line = String::new();
+    let mut start = 0;
+    let mut y = 0;
+    let mut bottom = 0;
+    let mut budget = 2 * MAX_BYTES;
+    for (end, row) in terminal.rows.iter().enumerate() {
+        if !current() {
+            return None;
+        }
+        for cell in row.iter().take(row.wrapped.unwrap_or(row.len())) {
+            if let Content::Text { text } = &cell.content {
+                if cell.style().hidden {
+                    line.push('\0');
+                } else {
+                    line.extend(text.chars());
+                }
+            }
+        }
+        if row.wrapped.is_some() && end + 1 < rows.len() {
+            continue;
+        }
+        if let Some(path) = reference(&line)
+            && !path.contains('\0')
+            && budget > 0
+            && let Ok(image) =
+                load(path, terminal.working_directory.as_deref(), width)
+            && image.rgba.len() <= budget
+        {
+            budget -= image.rgba.len();
+            let h = image.height as usize;
+            let slot = h.max(ch);
+            pictures.push((y + (slot - h) / 2, Arc::new(image)));
+            y += slot;
+            bottom = y;
+        } else {
+            for target in &mut rows[start..=end] {
+                *target = Some(y);
+                y += ch;
+            }
+            if !line.trim().is_empty() {
+                bottom = y;
+            }
+        }
+        start = end + 1;
+        line.clear();
+    }
+    if pictures.is_empty() {
+        return None;
+    }
+    for placement in &screen.graphics.positioned {
+        let Some(image) = screen.graphics.images.get(&placement.image) else {
+            continue;
+        };
+        let [x, y, right, end] = placement.bounds(image, cell);
+        if x >= (left + width) as f32 || right <= left as f32 {
+            continue;
+        }
+        for (i, dest) in rows.iter().enumerate() {
+            let source = top + i * ch;
+            if let Some(dest) = dest
+                && y < (source + ch) as f32
+                && end > source as f32
+            {
+                bottom = bottom.max(dest + ch);
+            }
+        }
+    }
+    Some(Layout {
+        left,
+        top,
+        width,
+        height,
+        rows,
+        pictures,
+        offset: 0,
+        limit: bottom.saturating_sub(height),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::Position;
+
+    fn preview(t: &Terminal) -> Option<Terminal> {
+        let pane = PaneText {
+            origin: Position { row: 0, col: 0 },
+            terminal: t.visible_snapshot(),
+        };
+        prepare(t.visible_snapshot(), pane, &Options::default(), &|| true)
+            .unwrap()
+    }
+
+    #[test]
+    fn requires_one_complete_reference_on_its_own_line() {
+        assert_eq!(reference("  ![plot](a (1).png) "), Some("a (1).png"));
+        for line in [
+            "/tmp/plot.png",
+            "see ![](a)",
+            "![](a) text",
+            "![](a) ![](b)",
+            "![](https://example.com/a.png)",
+            "![a](a)other)",
+            "![]()",
+            "![plot](a.png",
+        ] {
+            assert_eq!(reference(line), None, "{line}");
+        }
+        let mut screen = Terminal::new(60, 3);
+        screen.feed(b"ordinary text\r\n![](/missing/file.png)");
+        assert!(preview(&screen).is_none());
+    }
+
+    #[test]
+    fn frozen_math_retains_positions_after_live_output() {
+        let mut screen = Terminal::new(40, 4);
+        screen.feed(br"alpha \(x^2\) omega");
+        let frozen = preview(&screen).unwrap();
+        assert_eq!(screen.rows, frozen.rows);
+        assert_eq!(frozen.rendered_blocks.len(), 1);
+        assert!(frozen.document.is_none());
+        screen.feed(b"\x1b[2J");
+        assert_ne!(screen.rows, frozen.rows);
+        assert_eq!(frozen.rendered_blocks[0].origin.col, 6);
+    }
+
+    #[test]
+    fn wrapped_images_fit_without_changing_source_or_trailing_blank_space() {
+        let directory = tempfile::tempdir().unwrap();
+        image::RgbaImage::new(160, 400)
+            .save(directory.path().join("图 1.png"))
+            .unwrap();
+        let mut screen = Terminal::new(10, 8);
+        screen.working_directory = Some(directory.path().into());
+        screen.feed("![example](图 1.png)\r\n![](图 1.png)\r\nend".as_bytes());
+        let mut frozen = preview(&screen).unwrap();
+        let layout = frozen.document.as_ref().unwrap();
+        assert_eq!(layout.pictures.len(), 2);
+        assert_eq!(layout.pictures[0].1.width, 80);
+        assert_eq!(layout.pictures[1].0, 200);
+        assert_eq!(layout.limit, 416 - 128);
+        assert_eq!(layout.rows[4], Some(400));
+        assert!(frozen.scroll_preview(7));
+        assert!(frozen.scroll_preview(isize::MAX));
+        assert!(!frozen.scroll_preview(1));
+        assert!(frozen.scroll_preview(isize::MIN));
+        assert!(!frozen.scroll_preview(-1));
+        assert_eq!(screen.rows, frozen.rows);
+    }
+}

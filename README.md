@@ -256,16 +256,32 @@ set -g window-status-format "\
 #{?#{P:#{?#{==:#{@cryptty_alert},blocked},1,}},#[bg=colour210],} #I:#P #W "
 ```
 
-### Math previews
+### Read-only previews
 
-Press Ctrl+Shift+L to typeset visible LaTeX. Use `\( … \)` within prose
-or put `\[` at the end of a line and `\]` at the start of a later line.
-Text before and after these display delimiters stays visible. Inline math
-can span terminal soft wraps and adjacent nonblank lines drawn by a TUI.
-It fits inside the original source cells. Press
-the shortcut again to reveal the source. Copying uses the original text.
-Writing to or erasing cells inside a preview dismisses it, even when the
-new text is identical. Scrolling its rows also dismisses it.
+Press Ctrl+Shift+L for a read-only preview of the visible pane.
+Press `q`, Esc or Ctrl+Shift+L to return to the live terminal. Output continues
+in the background. Resizing closes the preview. With no renderable content the
+shortcut leaves the terminal live.
+
+Use `\( … \)` within prose or put `\[` at the end of a line and `\]`
+at the start of a later line. Math stays inside its original cells.
+
+Place a Markdown image on a logical line of its own, for example:
+
+~~~markdown
+![Diagram](/tmp/diagram.png)
+~~~
+
+Whitespace around the reference and terminal soft wraps are fine.
+Local PNG and JPEG files fit the pane width without upscaling. Use an
+absolute path, ~/ or a path relative to the known pane working directory.
+Unavailable files retain their source text. Plain paths still work with
+Ctrl+Shift+E.
+
+When content overflows, a slim thumb shows your position and chevrons
+point toward more content. Scroll locally with the wheel, trackpad, j/k,
+PageUp/PageDown or gg/G. The preview starts at the top and leaves tmux
+scrollback untouched.
 
 The shortcut uses the focused pane on the local default tmux server and
 the visible terminal grid in a plain Cryptty window. Math fonts ship with
@@ -273,7 +289,7 @@ Cryptty. For Chinese labels, previews prefer an installed Simplified Chinese
 font such as Noto Sans CJK SC. Set `RATEX_UNICODE_FONT` to a font file path
 to override this choice. For a collection, append `#` and the family name.
 To rebind the shortcut, use the keyboard action `ToggleRenderedText`.
-The default format list is `rendered_text: {enabled: [latex]}`. Set
+The default format list is `rendered_text: {enabled: [latex, image]}`. Set
 `enabled: []` to disable previews.
 
 Resizing reflows primary-screen text and retains up to 10,000 history rows

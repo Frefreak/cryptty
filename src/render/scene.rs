@@ -290,14 +290,32 @@ pub(super) fn build(
     }
     scene.quads = std::mem::take(&mut cache.spare);
     scene.quads.clear();
+    let viewport = scene.renderer.viewport(terminal);
+    let mut append =
+        |quads: &[Quad]| {
+            if let Some(view) = &viewport {
+                scene.quads.extend(quads.iter().copied().filter_map(
+                    |mut q| view.project(&mut q.rect, &mut q.uv).then_some(q),
+                ));
+            } else {
+                scene.quads.extend_from_slice(quads);
+            }
+            scene.quads.len()
+        };
+    let mut backgrounds = 0;
     for row in &cache.rows {
-        scene.quads.extend_from_slice(&row.backgrounds);
+        backgrounds = append(&row.backgrounds);
     }
-    let backgrounds = scene.quads.len();
     for row in &cache.rows {
-        scene.quads.extend_from_slice(&row.text);
+        append(&row.text);
     }
     let overlay = scene.quads.len();
+    if let Some(view) = viewport {
+        for rect in view.indicator(terminal.theme().palette[6]) {
+            let [x, y, w, h] = rect.bounds;
+            scene.solid_alpha(x, y, w, h, rect.color, rect.alpha);
+        }
+    }
     let (mut x, y) = terminal.cursor;
     for ch in preedit.chars() {
         if x >= terminal.cols() {

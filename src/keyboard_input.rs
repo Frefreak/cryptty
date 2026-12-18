@@ -168,7 +168,9 @@ impl View {
         if self.keyboard_input.consume_modal_event(
             event.physical_key,
             event.state,
-            self.vim.is_some() || self.picker.is_some(),
+            self.vim.is_some()
+                || self.picker.is_some()
+                || self.preview.is_some(),
         ) {
             return Ok(());
         }
@@ -186,7 +188,9 @@ impl View {
                     .bound_keys
                     .contains_key(&event.physical_key));
         if !forwarded_release
-            && (self.picker_input(&input_event) || self.vim_input(&input_event))
+            && (self.preview_input(&input_event)
+                || self.picker_input(&input_event)
+                || self.vim_input(&input_event))
         {
             if pressed {
                 self.keyboard_input.claim_modal(event.physical_key);

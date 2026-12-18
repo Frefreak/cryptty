@@ -126,6 +126,8 @@ fn quick_ctrl_click_opens_complete_tmux_url_and_reaps_helper() {
         "sleep 30",
     ]);
     tmux(&["set-option", "-g", "status-position", "top"]);
+    // A changing status line invalidates pending clicks.
+    tmux(&["set-option", "-g", "status-format[0]", "test"]);
     tmux(&[
         "set-option",
         "-g",
@@ -156,8 +158,11 @@ fn quick_ctrl_click_opens_complete_tmux_url_and_reaps_helper() {
             // Attach before printing so tmux wraps at the actual pane width.
             let dir = PathBuf::from(std::env::var_os("TMUX_TMPDIR").unwrap());
             std::fs::write(dir.join("test clip.mp4"), []).unwrap();
+            image::RgbaImage::new(40, 6000)
+                .save(dir.join("plot.png"))
+                .unwrap();
             let command = format!(
-                "cd '{}' && printf '%s\\n' '{}' '\"test clip.mp4\"'; sleep 30",
+                "cd '{}' && printf '%s\\n' '{}' '\"test clip.mp4\"' '![](plot.png)' 'footer'; sleep 30",
                 dir.display(),
                 self.uri
             );
@@ -181,7 +186,10 @@ fn quick_ctrl_click_opens_complete_tmux_url_and_reaps_helper() {
                 .into_iter()
                 .map(Into::into)
                 .collect(),
-                config: Config::parse("font: {size: 14}").unwrap(),
+                config: Config::parse(
+                    "font: {size: 14}\nagents: {programs: []}",
+                )
+                .unwrap(),
                 renderer_choice: RendererChoice::Software,
                 opengl_color_format: None,
                 error: None,
@@ -329,6 +337,49 @@ fn quick_ctrl_click_opens_complete_tmux_url_and_reaps_helper() {
                 assert!(Instant::now() < deadline, "media open timed out");
                 std::thread::sleep(Duration::from_millis(5));
             }
+            // Rendering uses the same pane and leaves the live grid intact.
+            let original = view.terminal.rows.clone();
+            view.toggle_rendered_text();
+            while matches!(
+                view.preview,
+                Some(crate::render_toggle::Preview::Pending(_))
+            ) {
+                assert!(Instant::now() < deadline, "render capture timed out");
+                view.refresh_rendered_text();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let Some(crate::render_toggle::Preview::Ready { screen, .. }) =
+                &mut view.preview
+            else {
+                panic!("missing preview")
+            };
+            assert!(
+                screen.scroll_preview(7),
+                "pane height {}",
+                screen.preview_height()
+            );
+            view.draw().unwrap();
+            assert!(view.preview_input(&input));
+            assert!(view.preview_screen().is_some());
+            if self.uri.starts_with("file:") {
+                view.toggle_rendered_text();
+            } else {
+                let q = winit::keyboard::Key::Character("q".into());
+                let mut quit = cryptty::input::kitty::KeyInput {
+                    key: &q,
+                    unmodified: q.clone(),
+                    physical: winit::keyboard::KeyCode::KeyQ.into(),
+                    modifiers: ModifiersState::CONTROL,
+                    ..input
+                };
+                assert!(view.preview_input(&quit));
+                assert!(view.preview_screen().is_some());
+                quit.modifiers = ModifiersState::empty();
+                assert!(view.preview_input(&quit));
+                assert!(!view.preview_input(&quit));
+            }
+            assert!(view.preview.is_none());
+            assert_eq!(view.terminal.rows, original);
             let size = (view.terminal.cols(), view.terminal.rows.len());
             view.tmux.update(
                 false,

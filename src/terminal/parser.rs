@@ -122,7 +122,6 @@ impl Perform for Terminal {
                 cell.content = super::Content::Text {
                     text: super::CellText::new('E', false),
                 };
-                self.clear_previews();
                 for row in &mut self.rows {
                     row.fill(cell.clone());
                 }

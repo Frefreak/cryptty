@@ -53,7 +53,7 @@ struct View {
     keyboard: Keyboard,
     markers: cryptty::marker::Options,
     render_options: cryptty::rendered_text::Options,
-    render_request: Option<render_toggle::Request>,
+    preview: Option<render_toggle::Preview>,
     proxy: EventLoopProxy<()>,
     command_history: cryptty::marker::CommandHistory,
     preedit: String,
@@ -163,7 +163,7 @@ impl App {
             keyboard_input: keyboard_input::State::default(),
             keyboard: self.config.keyboard.clone(),
             render_options: self.config.rendered_text.clone(),
-            render_request: None,
+            preview: None,
             proxy: self.proxy.clone(),
             markers: self.config.markers.clone(),
             command_history: cryptty::marker::CommandHistory::new(
@@ -266,6 +266,7 @@ impl View {
     fn draw(&mut self) -> Result<()> {
         let now = Instant::now();
         if self.picker.is_none()
+            && self.preview_screen().is_none()
             && ((self.vim.is_none()
                 && self.terminal.synchronized_until().is_some_and(|t| t > now))
                 || self.redraw.deadline().is_some_and(|t| t > now))
@@ -288,12 +289,19 @@ impl View {
             &self.preedit,
             progress,
         );
+        let screen = match &self.preview {
+            Some(render_toggle::Preview::Ready { screen, .. }) => {
+                screen.as_ref()
+            }
+            _ => self
+                .vim
+                .as_ref()
+                .map_or(&self.terminal, |mode| mode.screen()),
+        };
         self.display.draw(
             &self.window,
             &mut self.renderer,
-            self.vim
-                .as_ref()
-                .map_or(&self.terminal, |mode| mode.screen()),
+            screen,
             if cursor.is_some() { "" } else { &self.preedit },
             request_frame_callback || cursor.is_some(),
         )?;
@@ -375,6 +383,10 @@ impl View {
                 self.renderer.invalidate();
                 self.window.request_redraw();
             }
+            WindowEvent::MouseWheel { delta, .. } if self.preview.is_some() => {
+                self.preview_wheel(delta);
+            }
+            WindowEvent::Ime(_) if self.preview.is_some() => {}
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer_moved(position.x, position.y)?;
             }
@@ -384,7 +396,7 @@ impl View {
                 ..
             }
             | WindowEvent::MouseWheel { .. }
-                if self.picker.is_some() => {}
+                if self.picker.is_some() || self.preview.is_some() => {}
             WindowEvent::MouseInput { state, button, .. } => {
                 self.mouse_button(button, state)?;
                 self.refresh_pointer();
@@ -485,7 +497,6 @@ impl ApplicationHandler<()> for App {
         view.pty.begin_output_batch();
         // Bound each batch so keyboard and window events can run under load.
         let mut changed = false;
-        let previews = view.terminal.rendered_blocks.len();
         let mut processed = 0;
         for _ in 0..32 {
             match view.pty.output.try_recv() {
@@ -530,13 +541,10 @@ impl ApplicationHandler<()> for App {
         if processed == 32 {
             let _ = self.proxy.send_event(());
         }
-        if previews != view.terminal.rendered_blocks.len() {
-            view.renderer.invalidate();
-        }
         view.refresh_rendered_text();
         view.update_title();
         view.refresh_pointer();
-        if changed && view.vim.is_none() {
+        if changed && view.vim.is_none() && view.preview_screen().is_none() {
             view.defer_redraw();
         }
     }
@@ -611,6 +619,7 @@ impl ApplicationHandler<()> for App {
             }
         }
         if view.vim.is_none()
+            && view.preview_screen().is_none()
             && view.terminal.cursor_style.blinking
             && view.terminal.cursor_visible
         {
@@ -622,7 +631,10 @@ impl ApplicationHandler<()> for App {
             wake =
                 Some(wake.map_or(view.next_blink, |t| t.min(view.next_blink)));
         }
-        if view.vim.is_none() && view.terminal.has_blinking_text() {
+        if view.vim.is_none()
+            && view.preview_screen().is_none()
+            && view.terminal.has_blinking_text()
+        {
             if now >= view.next_text_blink {
                 view.terminal.text_blink_phase =
                     (view.terminal.text_blink_phase + 1) % 4;

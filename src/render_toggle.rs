@@ -1,17 +1,26 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 use std::time::{Duration, Instant};
 
-use cryptty::rendered_text::{self, Block};
-use cryptty::tmux;
+use cryptty::input::kitty::KeyInput;
+use cryptty::{rendered_text, terminal::Terminal, tmux};
+use winit::event::{ElementState, MouseScrollDelta};
+use winit::keyboard::{Key, NamedKey};
 
 use crate::View;
 
+pub(super) enum Preview {
+    Pending(Request),
+    Ready {
+        screen: Box<Terminal>,
+        first_g: bool,
+        fraction: f64,
+    },
+}
+
 pub(super) struct Request {
-    result: Receiver<anyhow::Result<Vec<Block>>>,
+    result: Receiver<anyhow::Result<Option<Terminal>>>,
     active: Arc<AtomicBool>,
 }
 
@@ -22,43 +31,47 @@ impl Drop for Request {
 }
 
 impl View {
+    pub(super) fn preview_screen(&self) -> Option<&Terminal> {
+        match &self.preview {
+            Some(Preview::Ready { screen, .. }) => Some(screen),
+            _ => None,
+        }
+    }
+
     pub(super) fn clear_rendered_text(&mut self) {
-        self.render_request = None;
-        self.terminal.clear_previews();
-        self.renderer.invalidate();
+        if self.preview.take().is_some() {
+            self.window.set_ime_allowed(true);
+            self.renderer.invalidate();
+            self.window.request_redraw();
+        }
     }
 
     pub(super) fn toggle_rendered_text(&mut self) {
-        if self.render_request.is_some()
-            || !self.terminal.rendered_blocks.is_empty()
-        {
+        if self.preview.is_some() {
             self.clear_rendered_text();
             return;
         }
         if self.render_options.enabled.is_empty() {
             return;
         }
-        self.terminal.begin_preview_request();
         let screen = self.terminal.visible_snapshot();
         let tty = self.pty.tty_name();
         let options = self.render_options.clone();
-        let (foreground, _) = screen.colors(Default::default());
-        let style = rendered_text::Style {
-            cell: screen.cell_pixels,
-            foreground,
-        };
         let proxy = self.proxy.clone();
         let (send, receive) = mpsc::channel();
         let active = Arc::new(AtomicBool::new(true));
-        self.render_request = Some(Request {
+        self.preview = Some(Preview::Pending(Request {
             result: receive,
             active: active.clone(),
-        });
+        }));
+        self.window.set_ime_allowed(false);
+        self.interaction.cancel_pointer();
+        self.refresh_pointer();
         std::thread::spawn(move || {
             let current = || active.load(Ordering::Relaxed);
-            let result = tmux::focused_text(tty.as_deref(), screen, &current)
+            let result = tmux::focused_text(tty.as_deref(), &screen, &current)
                 .and_then(|pane| {
-                    rendered_text::render(pane, &options, style, &current)
+                    rendered_text::prepare(screen, pane, &options, &current)
                 });
             if send.send(result).is_ok() {
                 let _ = proxy.send_event(());
@@ -67,35 +80,102 @@ impl View {
     }
 
     pub(super) fn refresh_rendered_text(&mut self) {
-        if !self.terminal.preview_request_pending() {
-            self.render_request = None;
+        let Some(Preview::Pending(request)) = &self.preview else {
             return;
+        };
+        let result = match request.result.try_recv() {
+            Ok(value) => value,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(anyhow::anyhow!("Rendering stopped"))
+            }
+        };
+        match result {
+            Ok(Some(screen)) => {
+                self.preview = Some(Preview::Ready {
+                    screen: Box::new(screen),
+                    first_g: false,
+                    fraction: 0.,
+                });
+                self.renderer.invalidate();
+                self.window.request_redraw();
+            }
+            Ok(None) => self.clear_rendered_text(),
+            Err(error) => {
+                self.clear_rendered_text();
+                let message = format!("Render failed: {error}");
+                self.renderer.set_notice(Some(&message));
+                self.notice =
+                    Some((message, Instant::now() + Duration::from_secs(3)));
+            }
         }
-        let result = self.render_request.as_ref().and_then(|r| {
-            match r.result.try_recv() {
-                Ok(value) => Some(value),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err(anyhow::anyhow!("Math rendering stopped")))
-                }
+    }
+
+    pub(super) fn preview_input(&mut self, input: &KeyInput<'_>) -> bool {
+        if self.preview.is_none() {
+            return false;
+        }
+        if input.state != ElementState::Pressed {
+            return true;
+        }
+        let quit = input.modifiers.is_empty()
+            && matches!(input.key, Key::Character(c) if c == "q");
+        if quit
+            || input.key == &Key::Named(NamedKey::Escape)
+            || self
+                .keyboard
+                .toggles_rendered_text(&input.unmodified, input.modifiers)
+        {
+            if !input.repeat {
+                self.clear_rendered_text();
             }
+            return true;
+        }
+        if let Some(Preview::Ready {
+            screen, first_g, ..
+        }) = &mut self.preview
+        {
+            let last_g = std::mem::take(first_g);
+            let line = screen.cell_pixels.1 as isize;
+            let page = (screen.preview_height() as isize - line).max(line);
+            let pixels = match input.key {
+                Key::Named(NamedKey::PageUp) => -page,
+                Key::Named(NamedKey::PageDown) => page,
+                Key::Character(c) if c == "j" => line,
+                Key::Character(c) if c == "k" => -line,
+                Key::Character(c) if c == "G" => isize::MAX,
+                Key::Character(c) if c == "g" && last_g => isize::MIN,
+                Key::Character(c) if c == "g" => {
+                    *first_g = true;
+                    0
+                }
+                _ => 0,
+            };
+            self.scroll_rendered(pixels as f64);
+        }
+        true
+    }
+
+    pub(super) fn preview_wheel(&mut self, delta: MouseScrollDelta) {
+        self.scroll_rendered(match delta {
+            MouseScrollDelta::LineDelta(_, y) => {
+                -f64::from(y) * 3. * self.renderer.cell_height as f64
+            }
+            MouseScrollDelta::PixelDelta(p) => -p.y,
         });
-        if let Some(result) = result {
-            self.render_request = None;
-            match result {
-                Ok(blocks) => self.terminal.finish_preview_request(blocks),
-                Err(error) => {
-                    self.terminal.clear_previews();
-                    let message = format!("Render failed: {error}");
-                    self.renderer.set_notice(Some(&message));
-                    self.notice = Some((
-                        message,
-                        Instant::now() + Duration::from_secs(3),
-                    ));
-                }
+    }
+
+    fn scroll_rendered(&mut self, pixels: f64) {
+        if let Some(Preview::Ready {
+            screen, fraction, ..
+        }) = &mut self.preview
+        {
+            let delta = pixels + *fraction;
+            *fraction = delta.fract();
+            if screen.scroll_preview(delta as isize) {
+                self.renderer.invalidate();
+                self.window.request_redraw();
             }
-            self.renderer.invalidate();
-            self.window.request_redraw();
         }
     }
 }

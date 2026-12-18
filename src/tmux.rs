@@ -124,7 +124,7 @@ pub enum Lookup {
 /// Resolve a shortcut against the client attached to this terminal.
 pub fn focused_text(
     tty: Option<&Path>,
-    display: Terminal,
+    display: &Terminal,
     current: &impl Fn() -> bool,
 ) -> Result<PaneText> {
     if let Some(tty) = tty.filter(|tty| client::tmux_running(tty)) {
@@ -133,16 +133,19 @@ pub fn focused_text(
         let snapshot =
             Snapshot::capture_panes(&mut connection, tty, size, current, true)?;
         if let TextSnapshot::Ready(mut panes) =
-            snapshot.text(&display, SnapshotPolicy::RequireMatch)
+            snapshot.text(display, SnapshotPolicy::RequireMatch)
             && panes.len() == 1
         {
-            return Ok(panes.remove(0));
+            let mut pane = panes.remove(0);
+            pane.terminal.working_directory =
+                snapshot.focused.map(|(_, dir)| dir);
+            return Ok(pane);
         }
         anyhow::bail!("Focused tmux pane changed during capture");
     }
     Ok(PaneText {
         origin: Position { row: 0, col: 0 },
-        terminal: display,
+        terminal: display.visible_snapshot(),
     })
 }
 

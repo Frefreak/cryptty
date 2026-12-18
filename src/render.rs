@@ -18,6 +18,7 @@ mod agents;
 mod atlas;
 mod compositing;
 mod decoration;
+mod document;
 mod generated;
 mod glyph_fit;
 pub mod gpu;
@@ -177,7 +178,8 @@ impl Renderer {
         if self.old_vim_mode != terminal.vim_mode {
             self.invalidate();
         }
-        if self.tooltip.is_some()
+        if terminal.document.is_some()
+            || self.tooltip.is_some()
             || self.notice.is_some()
             || self.picker.is_some()
             || !self.markers.is_empty()
@@ -200,6 +202,7 @@ impl Renderer {
             }
             self.draw_row(y, terminal);
         }
+        self.draw_document(terminal);
         if !preedit.is_empty() {
             let (mut x, y) = terminal.cursor;
             for ch in preedit.chars() {
@@ -609,7 +612,7 @@ mod tests {
             terminal: terminal.visible_snapshot(),
         };
         terminal.rendered_blocks = crate::rendered_text::render(
-            pane,
+            &pane,
             &Default::default(),
             crate::rendered_text::Style {
                 cell,
