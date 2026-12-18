@@ -7,10 +7,16 @@ use std::sync::Arc;
 use anyhow::{Result, ensure};
 use image::{RgbaImage, imageops};
 
-use super::{Format, Options, Style};
+use super::{Format, Options, Style, video};
 use crate::graphics::{MAX_BYTES, Raster, decode_file};
 use crate::terminal::{Content, Terminal};
 use crate::tmux::PaneText;
+
+pub(crate) struct Picture {
+    pub top: usize,
+    pub image: Arc<Raster>,
+    pub clip: Option<video::Clip>,
+}
 
 /// Positions are in pixels relative to the terminal grid, before padding.
 pub(crate) struct Layout {
@@ -19,7 +25,10 @@ pub(crate) struct Layout {
     pub width: usize,
     pub height: usize,
     pub rows: Vec<Option<usize>>,
-    pub pictures: Vec<(usize, Arc<Raster>)>,
+    pub pictures: Vec<Picture>,
+    pub playback: Option<video::Playback>,
+    pub selected_video: Option<usize>,
+    pub hover: Option<usize>,
     pub offset: usize,
     pub limit: usize,
 }
@@ -31,7 +40,11 @@ impl Terminal {
         };
         let old = layout.offset;
         layout.offset = old.saturating_add_signed(pixels).min(layout.limit);
-        old != layout.offset
+        if old == layout.offset {
+            return false;
+        }
+        layout.pause_hidden();
+        true
     }
 
     pub fn preview_height(&self) -> usize {
@@ -49,8 +62,13 @@ pub fn prepare(
         cell: screen.cell_pixels,
         foreground: screen.colors(Default::default()).0,
     };
-    if options.enabled.contains(&Format::Image) {
-        screen.document = layout(&pane, &screen, current).map(Box::new);
+    if options
+        .enabled
+        .iter()
+        .any(|f| matches!(f, Format::Image | Format::Video))
+    {
+        screen.document =
+            layout(&pane, &screen, options, current).map(Box::new);
     }
     match super::render(&pane, options, style, current) {
         Ok(blocks) => screen.rendered_blocks = blocks,
@@ -60,14 +78,23 @@ pub fn prepare(
     if screen.document.is_none() && screen.rendered_blocks.is_empty() {
         return Ok(None);
     }
+    screen.preview_pane = Some((pane.origin, pane.terminal.cols()));
     screen.cursor_visible = false;
     Ok(Some(screen))
 }
 
-fn reference(line: &str) -> Option<&str> {
-    let line = line.trim().strip_prefix("![")?.strip_suffix(')')?;
-    let (alt, path) = line.split_once("](")?;
-    if alt.contains(']') || path.contains("://") || path.contains("](") {
+pub(crate) fn reference(line: &str) -> Option<&str> {
+    let line = line.trim().strip_suffix(')')?;
+    let path = if let Some(path) = line.strip_prefix("@media(") {
+        path
+    } else {
+        let (alt, path) = line.strip_prefix("![")?.split_once("](")?;
+        if alt.contains(']') || path.contains("](") {
+            return None;
+        }
+        path
+    };
+    if path.contains("://") || path.trim().is_empty() {
         return None;
     }
     let mut depth = 0usize;
@@ -78,10 +105,16 @@ fn reference(line: &str) -> Option<&str> {
             _ => (),
         }
     }
-    (depth == 0 && !path.is_empty()).then_some(path)
+    (depth == 0).then_some(path)
 }
 
-fn load(path: &str, cwd: Option<&Path>, width: usize) -> Result<Raster> {
+fn load(
+    path: &str,
+    cwd: Option<&Path>,
+    width: usize,
+    options: &Options,
+    current: &impl Fn() -> bool,
+) -> Result<(Raster, Option<video::Clip>)> {
     let path = Path::new(path);
     let path = if path.is_absolute() {
         path.to_owned()
@@ -94,6 +127,16 @@ fn load(path: &str, cwd: Option<&Path>, width: usize) -> Result<Raster> {
             .ok_or_else(|| anyhow::anyhow!("No working directory"))?
             .join(path)
     };
+    if let Some(format) = video::format(&path) {
+        ensure!(options.enabled.contains(&Format::Video), "Video disabled");
+        let (image, clip) = video::poster(path, format, width, current)?;
+        return Ok((image, Some(clip)));
+    }
+    ensure!(options.enabled.contains(&Format::Image), "Images disabled");
+    Ok((load_image(&path, width)?, None))
+}
+
+fn load_image(path: &Path, width: usize) -> Result<Raster> {
     let file = File::options()
         .read(true)
         .custom_flags(nix::libc::O_NONBLOCK)
@@ -128,6 +171,7 @@ fn load(path: &str, cwd: Option<&Path>, width: usize) -> Result<Raster> {
 fn layout(
     pane: &PaneText,
     screen: &Terminal,
+    options: &Options,
     current: &impl Fn() -> bool,
 ) -> Option<Layout> {
     let cell = screen.cell_pixels;
@@ -163,14 +207,23 @@ fn layout(
         if let Some(path) = reference(&line)
             && !path.contains('\0')
             && budget > 0
-            && let Ok(image) =
-                load(path, terminal.working_directory.as_deref(), width)
+            && let Ok((image, clip)) = load(
+                path,
+                terminal.working_directory.as_deref(),
+                width,
+                options,
+                current,
+            )
             && image.rgba.len() <= budget
         {
             budget -= image.rgba.len();
             let h = image.height as usize;
             let slot = h.max(ch);
-            pictures.push((y + (slot - h) / 2, Arc::new(image)));
+            pictures.push(Picture {
+                top: y + (slot - h) / 2,
+                image: Arc::new(image),
+                clip,
+            });
             y += slot;
             bottom = y;
         } else {
@@ -213,6 +266,9 @@ fn layout(
         height,
         rows,
         pictures,
+        playback: None,
+        selected_video: None,
+        hover: None,
         offset: 0,
         limit: bottom.saturating_sub(height),
     })
@@ -235,7 +291,15 @@ mod tests {
     #[test]
     fn requires_one_complete_reference_on_its_own_line() {
         assert_eq!(reference("  ![plot](a (1).png) "), Some("a (1).png"));
+        assert_eq!(reference("  @media(a (1).png) "), Some("a (1).png"));
         for line in [
+            "@media()",
+            "@media(  )",
+            "see @media(a.png)",
+            "@media(a.png) more",
+            "@media(a.png) @media(b.png)",
+            "@media(a (1.png)",
+            "@media(https://example.com/clip.mp4)",
             "/tmp/plot.png",
             "see ![](a)",
             "![](a) text",
@@ -260,6 +324,7 @@ mod tests {
         assert_eq!(screen.rows, frozen.rows);
         assert_eq!(frozen.rendered_blocks.len(), 1);
         assert!(frozen.document.is_none());
+        assert_eq!(frozen.preview_pane.unwrap().1, 40);
         screen.feed(b"\x1b[2J");
         assert_ne!(screen.rows, frozen.rows);
         assert_eq!(frozen.rendered_blocks[0].origin.col, 6);
@@ -273,12 +338,13 @@ mod tests {
             .unwrap();
         let mut screen = Terminal::new(10, 8);
         screen.working_directory = Some(directory.path().into());
-        screen.feed("![example](图 1.png)\r\n![](图 1.png)\r\nend".as_bytes());
+        screen
+            .feed("![example](图 1.png)\r\n@media(图 1.png)\r\nend".as_bytes());
         let mut frozen = preview(&screen).unwrap();
         let layout = frozen.document.as_ref().unwrap();
         assert_eq!(layout.pictures.len(), 2);
-        assert_eq!(layout.pictures[0].1.width, 80);
-        assert_eq!(layout.pictures[1].0, 200);
+        assert_eq!(layout.pictures[0].image.width, 80);
+        assert_eq!(layout.pictures[1].top, 200);
         assert_eq!(layout.limit, 416 - 128);
         assert_eq!(layout.rows[4], Some(400));
         assert!(frozen.scroll_preview(7));

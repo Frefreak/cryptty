@@ -47,7 +47,7 @@ agents:
   # Foreground programs to list in tmux and monitor for OSC 7501.
   programs: [codex, claude, agy]
 rendered_text:
-  enabled: [latex, image]
+  enabled: [latex, image, video]
 markers:
   # Base badge and indicator color, in '#RRGGBB' or '0xRRGGBB' format.
   label_background: '#fef991'

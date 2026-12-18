@@ -7,8 +7,9 @@ use anyhow::Result;
 
 mod document;
 mod latex;
-pub(crate) use document::Layout;
+pub(crate) mod video;
 pub use document::prepare;
+pub(crate) use document::{Layout, reference};
 use serde::Deserialize;
 
 use crate::graphics::Raster;
@@ -24,7 +25,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            enabled: vec![Format::Latex, Format::Image],
+            enabled: vec![Format::Latex, Format::Image, Format::Video],
         }
     }
 }
@@ -34,6 +35,7 @@ impl Default for Options {
 pub enum Format {
     Latex,
     Image,
+    Video,
 }
 
 #[derive(Clone, Copy)]

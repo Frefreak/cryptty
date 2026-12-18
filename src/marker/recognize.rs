@@ -577,6 +577,35 @@ pub(super) fn media(pane: &PaneText) -> Vec<Target> {
     });
     let cwd = pane.terminal.working_directory.as_deref();
     scan(pane, false, |line| {
+        let media_path = |text: &str, start: usize| {
+            if text.contains("://") {
+                return None;
+            }
+            let decoded = text.replace("\\ ", " ");
+            let path = std::path::Path::new(&decoded);
+            match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "avif"
+                | "tif" | "tiff" | "heic" | "mp4" | "mkv" | "mov" | "webm"
+                | "avi" | "m4v" | "mpg" | "mpeg" => (),
+                _ => return None,
+            }
+            let absolute = if path.is_absolute() {
+                path.to_owned()
+            } else if let Ok(rest) = path.strip_prefix("~") {
+                std::env::home_dir()?.join(rest)
+            } else {
+                cwd.filter(|dir| dir.is_absolute())?.join(path)
+            };
+            let mut result = target(line, start..start + text.len())?;
+            result.text = absolute.to_str()?.to_owned();
+            Some(result)
+        };
+        if let Some(path) = crate::rendered_text::reference(&line.text)
+            && let Some(start) = line.text.rfind(path)
+            && let Some(hit) = media_path(path, start)
+        {
+            return vec![hit];
+        }
         paths
             .captures_iter(&line.text)
             .filter_map(|caps| {
@@ -593,29 +622,8 @@ pub(super) fn media(pane: &PaneText) -> Vec<Target> {
                     }
                     text = text.trim_end_matches('.');
                 }
-                if text.contains("://") {
-                    return None;
-                }
-                let decoded = text.replace("\\ ", " ");
-                let path = std::path::Path::new(&decoded);
-                match path.extension()?.to_str()?.to_ascii_lowercase().as_str()
-                {
-                    "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
-                    | "avif" | "tif" | "tiff" | "heic" | "mp4" | "mkv"
-                    | "mov" | "webm" | "avi" | "m4v" | "mpg" | "mpeg" => (),
-                    _ => return None,
-                }
-                let absolute = if path.is_absolute() {
-                    path.to_owned()
-                } else if let Ok(rest) = path.strip_prefix("~") {
-                    std::env::home_dir()?.join(rest)
-                } else {
-                    cwd.filter(|dir| dir.is_absolute())?.join(path)
-                };
                 let start = token.start() + token.as_str().rfind(text)?;
-                let mut result = target(line, start..start + text.len())?;
-                result.text = absolute.to_str()?.to_owned();
-                Some(result)
+                media_path(text, start)
             })
             .collect()
     })

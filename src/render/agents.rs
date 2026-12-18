@@ -11,7 +11,7 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    fn rect(&mut self, bounds: [usize; 4], color: u32, alpha: u8) {
+    pub(super) fn rect(&mut self, bounds: [usize; 4], color: u32, alpha: u8) {
         self.rects.push(Rect {
             bounds,
             color,
@@ -19,7 +19,14 @@ impl Panel {
         });
     }
 
-    fn text(&mut self, x: usize, y: usize, width: usize, s: &str, color: u32) {
+    pub(super) fn text(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        s: &str,
+        color: u32,
+    ) {
         let end = x + width;
         let mut col = x;
         let mut chars = s.chars().peekable();

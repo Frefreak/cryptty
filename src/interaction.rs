@@ -206,6 +206,18 @@ impl View {
         self.refresh_pointer();
     }
 
+    pub(super) fn video_pointer(&self) -> Option<(usize, usize)> {
+        if !self.interaction.pointer_inside {
+            return None;
+        }
+        let (left, top) = self.renderer.cell_origin(0, 0);
+        let (x, y) = self.interaction.pointer;
+        Some((
+            (x as usize).checked_sub(left)?,
+            (y as usize).checked_sub(top)?,
+        ))
+    }
+
     pub(super) fn refresh_pointer(&mut self) {
         if self.picker.is_some() || self.preview.is_some() {
             self.tmux.update(
@@ -221,7 +233,21 @@ impl View {
                 self.window.request_redraw();
             }
             self.refresh_vim();
-            self.window.set_cursor(CursorIcon::Default);
+            let pointer = self.video_pointer();
+            let mut cursor = CursorIcon::Default;
+            if let Some(crate::render_toggle::Preview::Ready {
+                screen, ..
+            }) = &mut self.preview
+            {
+                let (hover, changed) = screen.hover_video(pointer);
+                if hover {
+                    cursor = CursorIcon::Pointer;
+                }
+                if changed {
+                    self.window.request_redraw();
+                }
+            }
+            self.window.set_cursor(cursor);
             return;
         }
         let available = self.terminal.mouse_mode == MouseMode::Off

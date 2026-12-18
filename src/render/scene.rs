@@ -381,7 +381,7 @@ pub(super) fn build(
         let [x, y, w, h] = rect.bounds;
         scene.solid_alpha(x, y, w, h, rect.color, rect.alpha);
     }
-    if let Some(panel) = scene.renderer.picker.clone() {
+    if let Some(panel) = scene.renderer.overlay_panel(terminal) {
         for rect in &panel.rects {
             let [x, y, w, h] = rect.bounds;
             scene.solid_alpha(x, y, w, h, rect.color, rect.alpha);

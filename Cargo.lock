@@ -478,6 +478,7 @@ dependencies = [
  "fontdb",
  "gethostname",
  "image",
+ "libloading",
  "memchr",
  "nix 0.29.0",
  "nucleo-matcher",

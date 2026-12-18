@@ -1,10 +1,13 @@
 use super::{
     Renderer,
+    agents::Panel,
+    blend,
     images::{Tile, clipped_tile},
     markers::Rect,
 };
 use crate::rendered_text::Layout;
-use crate::terminal::Terminal;
+use crate::terminal::{Content, Terminal};
+use std::sync::Arc;
 
 pub(super) struct Viewport<'a> {
     layout: &'a Layout,
@@ -14,6 +17,57 @@ pub(super) struct Viewport<'a> {
 }
 
 impl Renderer {
+    pub(super) fn overlay_panel(
+        &self,
+        terminal: &Terminal,
+    ) -> Option<Arc<Panel>> {
+        let Some((origin, cols)) = terminal.preview_pane else {
+            return self.picker.clone();
+        };
+        let (w, h) = (self.cell_width, self.cell_height);
+        let doc = terminal.document.as_deref();
+        let left = origin.col;
+        let end = (left + cols).saturating_sub(2);
+        let start = end.saturating_sub(8).max(left);
+        let accent = terminal.theme().palette[6];
+        let bg = terminal.theme().background;
+        let (x, y) = self.cell_origin(start, origin.row);
+        let mut panel = Panel::default();
+        // A narrow accent line leaves full text rows readable.
+        let clear = |row: usize| {
+            terminal.rows[row].iter().skip(start).take(8).all(|c| {
+                matches!(&c.content, Content::Text { text }
+                    if text.chars().all(|c| c == ' '))
+            })
+        };
+        let free = doc.map_or_else(
+            || clear(origin.row),
+            |d| {
+                let overlaps = |top: usize, height: usize| {
+                    top < d.offset + h && top + height > d.offset
+                };
+                !d.pictures.iter().any(|p| {
+                    p.image.width as usize > (start - left) * w
+                        && overlaps(p.top, p.image.height as usize)
+                }) && d.rows.iter().enumerate().all(|(i, top)| {
+                    !top.is_some_and(|t| overlaps(t, h))
+                        || clear(origin.row + i)
+                })
+            },
+        );
+        if end >= start + 8 && free {
+            panel.rect([x, y, 8 * w, h], blend(bg, accent, 38), 240);
+            panel.text(start + 1, origin.row, 6, "RENDER", accent);
+        } else {
+            panel.rect(
+                [x, y, ((left + cols) - start).min(8) * w, 2],
+                accent,
+                230,
+            );
+        }
+        Some(Arc::new(panel))
+    }
+
     pub(super) fn viewport<'a>(
         &self,
         terminal: &'a Terminal,
@@ -115,7 +169,9 @@ impl<'a> Viewport<'a> {
         l.pictures
             .iter()
             .enumerate()
-            .filter_map(|(i, (top, image))| {
+            .filter_map(|(i, picture)| {
+                let top = picture.top;
+                let image = &picture.image;
                 let y = (self.y + top) as f32 - l.offset as f32;
                 let w = image.width as f32;
                 let h = image.height as f32;
@@ -131,9 +187,80 @@ impl<'a> Viewport<'a> {
             .collect()
     }
 
+    fn video_controls(&self, accent: u32) -> Vec<Rect> {
+        let doc = self.layout;
+        let mut rects = Vec::new();
+        for (i, pic) in doc.pictures.iter().enumerate() {
+            let Some(clip) = &pic.clip else { continue };
+            let w = pic.image.width as usize;
+            let h = pic.image.height as usize;
+            let top = pic.top;
+            let bottom = top + h;
+            if bottom <= doc.offset || top >= doc.offset + doc.height {
+                continue;
+            }
+            let mut paint =
+                |x, y: usize, width, height: usize, color, alpha| {
+                    let end = (y + height).min(doc.offset + doc.height);
+                    let y = y.max(doc.offset);
+                    if end > y && width > 0 {
+                        rects.push(Rect {
+                            bounds: [
+                                self.x + x,
+                                self.y + (y - doc.offset),
+                                width,
+                                end - y,
+                            ],
+                            color,
+                            alpha,
+                        });
+                    }
+                };
+            let playing = doc
+                .playback
+                .as_ref()
+                .is_some_and(|p| p.index == i && p.playing);
+            let hover = doc.hover == Some(i);
+            let radius = self.line.clamp(15, 30).min(w.min(h) / 4);
+            if !playing && radius >= 6 {
+                let cx = w / 2;
+                let cy = top + h / 2;
+                for row in 0..2 * radius {
+                    let dy = row.abs_diff(radius);
+                    let half = (radius * radius - dy * dy).isqrt();
+                    let y = cy - radius + row;
+                    paint(cx - half, y, 2 * half, 1, 0x101018, 170);
+                    if dy < radius / 2 {
+                        paint(
+                            cx - radius / 3,
+                            y,
+                            radius - 2 * dy,
+                            1,
+                            if hover { accent } else { 0xffffff },
+                            255,
+                        );
+                    }
+                }
+            }
+            if hover && h >= 12 {
+                paint(0, bottom - 6, w, 6, 0, 155);
+                paint(0, bottom - 5, w, 3, 0xffffff, 100);
+                paint(
+                    0,
+                    bottom - 5,
+                    (clip.progress * w as f64).round() as usize,
+                    3,
+                    accent,
+                    255,
+                );
+            }
+        }
+        rects
+    }
+
     pub fn indicator(&self, accent: u32) -> Vec<Rect> {
         let l = self.layout;
-        let mut rects = Vec::new();
+        let mut rects = self.video_controls(accent);
         if l.limit == 0 || l.width < 12 || l.height < 12 {
             return rects;
         }
@@ -189,6 +316,26 @@ mod tests {
     use super::*;
     use crate::terminal::Position;
     use crate::tmux::PaneText;
+
+    #[test]
+    fn mode_label_respects_text_and_pane_width() {
+        let renderer = Renderer::new(18.).unwrap();
+        let mut t = Terminal::new(40, 4);
+        assert!(renderer.overlay_panel(&t).is_none());
+        let origin = Position { col: 10, row: 0 };
+        t.preview_pane = Some((origin, 20));
+        let label = renderer.overlay_panel(&t).unwrap();
+        assert_eq!(
+            label.glyphs.iter().map(|g| g.0).collect::<String>(),
+            "RENDER"
+        );
+        t.feed(b"\x1b[1;23Hoccupied");
+        assert!(renderer.overlay_panel(&t).unwrap().glyphs.is_empty());
+        t.preview_pane = Some((origin, 4));
+        let compact = renderer.overlay_panel(&t).unwrap();
+        assert!(compact.glyphs.is_empty());
+        assert_eq!(compact.rects[0].bounds[0], renderer.cell_origin(10, 0).0);
+    }
 
     #[test]
     fn clipping_and_indicators_stay_inside_the_active_pane() {

@@ -259,16 +259,21 @@ set -g window-status-format "\
 ### Read-only previews
 
 Press Ctrl+Shift+L for a read-only preview of the visible pane.
-Press `q`, Esc or Ctrl+Shift+L to return to the live terminal. Output continues
-in the background. Resizing closes the preview. With no renderable content the
-shortcut leaves the terminal live.
+A small RENDER label marks the preview. On crowded rows it shrinks to an
+accent line. Press `q`, Esc or Ctrl+Shift+L to return to the live terminal.
+Output continues in the background. Resizing closes the preview.
+With no renderable content the shortcut leaves the terminal live.
 
 Use `\( … \)` within prose or put `\[` at the end of a line and `\]`
 at the start of a later line. Math stays inside its original cells.
 
-Place a Markdown image on a logical line of its own, for example:
+Put each local image or video on its own logical line. Use `@media(path)`
+in clients such as Codex that hide Markdown image paths. Markdown image
+syntax also works when the terminal receives the full reference.
 
 ~~~markdown
+@media(/tmp/diagram.png)
+@media(/tmp/demo (2).mp4)
 ![Diagram](/tmp/diagram.png)
 ~~~
 
@@ -277,6 +282,13 @@ Local PNG and JPEG files fit the pane width without upscaling. Use an
 absolute path, ~/ or a path relative to the known pane working directory.
 Unavailable files retain their source text. Plain paths still work with
 Ctrl+Shift+E.
+
+Local MP4, MOV, M4V, WebM, MKV, AVI and MPEG videos use the optional
+libmpv 2 runtime. Videos start paused with audio disabled. Click a video
+or press Space or `p` to toggle playback. Hover and click the bottom bar
+to seek. The keys control the last selected visible clip, defaulting to
+the most visible one. Playing another clip or scrolling a video entirely
+out of view pauses it. Leaving the preview stops playback.
 
 When content overflows, a slim thumb shows your position and chevrons
 point toward more content. Scroll locally with the wheel, trackpad, j/k,
@@ -289,8 +301,8 @@ Cryptty. For Chinese labels, previews prefer an installed Simplified Chinese
 font such as Noto Sans CJK SC. Set `RATEX_UNICODE_FONT` to a font file path
 to override this choice. For a collection, append `#` and the family name.
 To rebind the shortcut, use the keyboard action `ToggleRenderedText`.
-The default format list is `rendered_text: {enabled: [latex, image]}`. Set
-`enabled: []` to disable previews.
+The default format list is `rendered_text: {enabled: [latex, image, video]}`.
+Set `enabled: []` to disable previews.
 
 Resizing reflows primary-screen text and retains up to 10,000 history rows
 for resize recovery. Alternate-screen applications retain a fixed grid and

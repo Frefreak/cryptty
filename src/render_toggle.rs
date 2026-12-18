@@ -80,6 +80,12 @@ impl View {
     }
 
     pub(super) fn refresh_rendered_text(&mut self) {
+        if let Some(Preview::Ready { screen, .. }) = &mut self.preview {
+            if screen.receive_video() {
+                self.window.request_redraw();
+            }
+            return;
+        }
         let Some(Preview::Pending(request)) = &self.preview else {
             return;
         };
@@ -116,6 +122,14 @@ impl View {
             return false;
         }
         if input.state != ElementState::Pressed {
+            return true;
+        }
+        let pause = matches!(input.key, Key::Named(NamedKey::Space))
+            || matches!(input.key, Key::Character(ch) if ch=="p" || ch==" ");
+        if pause && input.modifiers.is_empty() {
+            if !input.repeat {
+                self.preview_video(None);
+            }
             return true;
         }
         let quit = input.modifiers.is_empty()
@@ -156,6 +170,21 @@ impl View {
         true
     }
 
+    pub(super) fn preview_video(&mut self, pointer: Option<(usize, usize)>) {
+        if let Some(Preview::Ready {
+            screen, first_g, ..
+        }) = &mut self.preview
+        {
+            *first_g = false;
+            let proxy = self.proxy.clone();
+            if screen.video_input(pointer, move || {
+                let _ = proxy.send_event(());
+            }) {
+                self.window.request_redraw();
+            }
+        }
+    }
+
     pub(super) fn preview_wheel(&mut self, delta: MouseScrollDelta) {
         self.scroll_rendered(match delta {
             MouseScrollDelta::LineDelta(_, y) => {
@@ -173,6 +202,7 @@ impl View {
             let delta = pixels + *fraction;
             *fraction = delta.fract();
             if screen.scroll_preview(delta as isize) {
+                self.refresh_pointer();
                 self.renderer.invalidate();
                 self.window.request_redraw();
             }

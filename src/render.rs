@@ -267,7 +267,7 @@ impl Renderer {
             let [x, y, w, h] = rect.bounds;
             self.solid_alpha(x, y, w, h, rect.color, rect.alpha);
         }
-        if let Some(panel) = self.picker.clone() {
+        if let Some(panel) = self.overlay_panel(terminal) {
             for rect in &panel.rects {
                 let [x, y, w, h] = rect.bounds;
                 self.solid_alpha(x, y, w, h, rect.color, rect.alpha);

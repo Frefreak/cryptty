@@ -10,6 +10,7 @@ ratex-layout = { version = "0.1.16", default-features = false }
 ratex-render = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
 ratex-types = "0.1.16"
 anyhow = "1"
+libloading = "0.8"
 tempfile = "3"
 wgpu = { version = "30", default-features = false, features = [
     "std", "metal", "vulkan", "wgsl",

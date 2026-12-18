@@ -170,6 +170,7 @@ pub(super) fn clipped_tile(
 }
 
 pub(super) struct GpuImage {
+    texture: wgpu::Texture,
     source: Arc<Raster>,
     pub bindings: wgpu::BindGroup,
 }
@@ -197,14 +198,14 @@ pub(super) fn prepare(
                 let doc = terminal.document.as_ref()?;
                 doc.pictures
                     .get(index - blocks.len())
-                    .map(|(_, image)| image)
+                    .map(|picture| &picture.image)
             })
-            .is_some_and(|image| Arc::ptr_eq(image, &cached.source))
+            .is_some_and(|image| {
+                (image.width, image.height)
+                    == (cached.source.width, cached.source.height)
+            })
     });
     for tile in tiles {
-        if cache.contains_key(&tile.id) {
-            continue;
-        }
         let image = tile.image;
         anyhow::ensure!(
             image.width <= device.limits().max_texture_dimension_2d
@@ -216,6 +217,13 @@ pub(super) fn prepare(
             height: image.height,
             depth_or_array_layers: 1,
         };
+        if let Some(cached) = cache.get_mut(&tile.id) {
+            if !Arc::ptr_eq(image, &cached.source) {
+                upload(queue, &cached.texture, image, size);
+                cached.source = image.clone();
+            }
+            continue;
+        }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("terminal image"),
             size,
@@ -227,21 +235,7 @@ pub(super) fn prepare(
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &image.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(image.width * 4),
-                rows_per_image: None,
-            },
-            size,
-        );
+        upload(queue, &texture, image, size);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("terminal image bindings"),
             layout,
@@ -261,10 +255,34 @@ pub(super) fn prepare(
         cache.insert(
             tile.id,
             GpuImage {
+                texture,
                 source: image.clone(),
                 bindings,
             },
         );
     }
     Ok(())
+}
+
+fn upload(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    image: &Raster,
+    size: wgpu::Extent3d,
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &image.rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(image.width * 4),
+            rows_per_image: None,
+        },
+        size,
+    );
 }

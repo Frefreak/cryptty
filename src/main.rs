@@ -383,6 +383,15 @@ impl View {
                 self.renderer.invalidate();
                 self.window.request_redraw();
             }
+            WindowEvent::MouseInput {
+                button: winit::event::MouseButton::Left,
+                state: winit::event::ElementState::Pressed,
+                ..
+            } if self.preview.is_some() => {
+                if let Some(point) = self.video_pointer() {
+                    self.preview_video(Some(point));
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } if self.preview.is_some() => {
                 self.preview_wheel(delta);
             }

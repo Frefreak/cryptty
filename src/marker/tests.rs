@@ -1086,6 +1086,7 @@ fn media_hints_preserve_escaped_spaces_and_markdown_paths() {
     let mut terminal = Terminal::new(80, 3);
     terminal.working_directory = Some("/work".into());
     terminal.feed(r"/tmp/my\ photo.jpg ![demo](/tmp/clip.mov)".as_bytes());
+    terminal.feed(b"\r\n![plot](</tmp/a.png>)");
     let session = Session::media(
         terminal.visible_snapshot(),
         PaneText {
@@ -1093,5 +1094,28 @@ fn media_hints_preserve_escaped_spaces_and_markdown_paths() {
             terminal,
         },
     );
-    assert_eq!(texts(&session), ["/tmp/my photo.jpg", "/tmp/clip.mov"]);
+    assert_eq!(
+        texts(&session),
+        ["/tmp/my photo.jpg", "/tmp/clip.mov", "/tmp/a.png"]
+    );
+}
+
+#[test]
+fn media_hints_select_the_wrapped_path_without_the_wrapper() {
+    let mut terminal = Terminal::new(16, 7);
+    terminal.working_directory = Some("/work".into());
+    terminal
+        .feed("  @media(图 (1).png)  \r\n@media(/tmp/clip 2.mp4)".as_bytes());
+    let session = Session::media(
+        terminal.visible_snapshot(),
+        PaneText {
+            origin: Position { row: 0, col: 0 },
+            terminal,
+        },
+    );
+    assert_eq!(texts(&session), ["/work/图 (1).png", "/tmp/clip 2.mp4"]);
+    let targets = session.visible_targets();
+    assert_eq!(targets[0].segments[0].start.col, 9);
+    assert_eq!(targets[0].segments.len(), 2);
+    assert_eq!(targets[1].segments[1].columns, 6);
 }
