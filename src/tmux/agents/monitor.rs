@@ -237,7 +237,6 @@ impl Session {
 }
 
 pub(super) struct Watcher {
-    server: Server,
     tty: PathBuf,
     options: Options,
     tx: Sender<Request>,
@@ -246,13 +245,11 @@ pub(super) struct Watcher {
 
 impl Watcher {
     pub(super) fn new(
-        server: Server,
         tty: PathBuf,
         options: Options,
         tx: Sender<Request>,
     ) -> Self {
         Self {
-            server,
             tty,
             options,
             tx,
@@ -261,17 +258,20 @@ impl Watcher {
     }
 
     fn refresh(&mut self, visible: bool) -> Result<Vec<Agent>> {
-        let client = match &mut self.session {
-            Some(session) => session.client(&self.tty)?,
-            None => self.server.client(&self.tty)?,
-        };
-        if self.session.as_ref().is_none_or(|s| s.id != client.session) {
-            self.session = Some(Session::attach(
-                &self.server,
-                client.session.clone(),
-                self.tx.clone(),
-            )?);
+        if let Some(session) = &mut self.session
+            && let Ok(client) = session.client(&self.tty)
+            && session.id == client.session
+        {
+            return session.scan(&client, &self.options, visible);
         }
+        let server =
+            Server::discover(&self.tty).context("tmux client detached")?;
+        let client = server.client(&self.tty)?;
+        self.session = Some(Session::attach(
+            &server,
+            client.session.clone(),
+            self.tx.clone(),
+        )?);
         self.session
             .as_mut()
             .unwrap()
@@ -367,7 +367,7 @@ impl Watcher {
             #[cfg(not(target_os = "linux"))]
             if !visible
                 && self.session.is_none()
-                && !super::super::client::tmux_running(&self.tty)
+                && super::super::client::foreground_tmux(&self.tty).is_none()
             {
                 continue;
             }

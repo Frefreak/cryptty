@@ -127,8 +127,10 @@ pub fn focused_text(
     display: &Terminal,
     current: &impl Fn() -> bool,
 ) -> Result<PaneText> {
-    if let Some(tty) = tty.filter(|tty| client::tmux_running(tty)) {
-        let mut connection = client::Server::default().connect(tty, current)?;
+    if let Some(tty) = tty
+        && let Some(server) = client::Server::discover(tty)
+    {
+        let mut connection = server.connect(tty, current)?;
         let size = (display.cols(), display.rows.len());
         let snapshot =
             Snapshot::capture_panes(&mut connection, tty, size, current, true)?;

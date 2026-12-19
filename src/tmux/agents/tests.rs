@@ -4,6 +4,7 @@ use portable_pty::PtySize;
 
 use super::*;
 use crate::pty::Pty;
+use crate::tmux::client::Server;
 
 fn eventually(mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(4);
@@ -103,9 +104,7 @@ fn real_tmux_filters_agents_and_acknowledges_the_whole_window() {
 
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("tmux.sock");
-    let server = Server {
-        socket: Some(socket.clone()),
-    };
+    let server = Server::Socket(socket.clone());
     let _guard = Guard(server.clone());
     let run = |args: &[&str]| {
         let output = server.command().args(args).output().unwrap();
@@ -143,8 +142,7 @@ fn real_tmux_filters_agents_and_acknowledges_the_whole_window() {
     let options = Options {
         programs: vec!["cat".into()],
     };
-    let watcher =
-        monitor::Watcher::new(server.clone(), tty.clone(), options, tx.clone());
+    let watcher = monitor::Watcher::new(tty.clone(), options, tx.clone());
     let (send, updates) = mpsc::channel();
     let pid = pty.child_pid();
     let worker = thread::spawn(move || watcher.run(input, pid, || {}));

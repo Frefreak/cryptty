@@ -196,6 +196,7 @@ impl View {
             deadline: Instant::now() + Duration::from_secs(3),
             kind,
         });
+        self.tmux.request_snapshot();
         self.refresh_vim();
         self.update_title();
         self.renderer.invalidate();

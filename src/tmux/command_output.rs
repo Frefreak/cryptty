@@ -3,7 +3,7 @@ use unicode_width::UnicodeWidthStr;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::client::{Server, output, tmux_running};
+use super::client::{Server, output};
 use crate::config::OutputLimits;
 use crate::terminal::command_output::check_size;
 
@@ -11,10 +11,9 @@ pub fn last_command_output(
     tty: &Path,
     limits: OutputLimits,
 ) -> Result<Option<String>> {
-    if !tmux_running(tty) {
+    let Some(server) = Server::discover(tty) else {
         return Ok(None);
-    }
-    let server = Server::default();
+    };
     from_client(&server, tty, limits).map(Some)
 }
 
@@ -225,9 +224,6 @@ mod tests {
     fn attached_client_copies_only_complete_fish_output() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("socket");
-        let server = Server {
-            socket: Some(socket.clone()),
-        };
         let tmux = |args: &[&str]| {
             let r = Command::new("tmux")
                 .arg("-S")
@@ -275,7 +271,8 @@ mod tests {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(tmux_running(&tty), "attached tmux client must be detected");
+        let server = Server::discover(&tty).unwrap();
+        assert_eq!(server, Server::Socket(socket.clone()));
         let width: usize =
             tmux(&["display-message", "-pt", "test:0.0", "#{pane_width}"])
                 .trim()

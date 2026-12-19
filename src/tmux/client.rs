@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -10,19 +11,26 @@ use anyhow::{Context, Result, bail};
 const TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_REPLY: u64 = 4 * 1024 * 1024;
 
-#[derive(Clone, Default)]
-pub(super) struct Server {
-    pub socket: Option<PathBuf>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Server {
+    Label(PathBuf),
+    Socket(PathBuf),
 }
 
 impl Server {
+    pub(super) fn discover(tty: &Path) -> Option<Self> {
+        let pid = foreground_tmux(tty)?;
+        Some(
+            client_server(pid).unwrap_or_else(|| Self::Label("default".into())),
+        )
+    }
+
     pub(super) fn command(&self) -> Command {
         let mut command = Command::new("tmux");
-        if let Some(socket) = &self.socket {
-            command.arg("-S").arg(socket);
-        } else {
-            command.args(["-L", "default"]);
-        }
+        match self {
+            Self::Label(name) => command.arg("-L").arg(name),
+            Self::Socket(path) => command.arg("-S").arg(path),
+        };
         command
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
@@ -106,31 +114,89 @@ pub(super) fn output_with_limit(
     Ok(text)
 }
 
-pub(super) fn tmux_running(tty: &Path) -> bool {
-    output(
+pub(super) fn foreground_tmux(tty: &Path) -> Option<u32> {
+    let text = output(
         Command::new("/bin/ps")
             .arg("-t")
             .arg(tty)
-            .args(["-o", "stat=", "-o", "comm="])
+            .args(["-o", "pid=,stat=,comm="])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
     )
-    .is_ok_and(|text| foreground_tmux(&text))
+    .ok()?;
+    text.lines().find_map(client_pid)
 }
 
-fn foreground_tmux(text: &str) -> bool {
-    text.lines().any(|line| {
-        let line = line.trim();
-        let Some((state, command)) = line.split_once(char::is_whitespace)
-        else {
-            return false;
+fn client_pid(line: &str) -> Option<u32> {
+    let (pid, rest) = line.trim().split_once(char::is_whitespace)?;
+    let (state, command) = rest.trim_start().split_once(char::is_whitespace)?;
+    let name = Path::new(command.trim()).file_name()?.to_str()?;
+    if state.contains('+') && matches!(name, "tmux" | "tmux: client") {
+        pid.parse().ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn client_server(pid: u32) -> Option<Server> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let proc = PathBuf::from(format!("/proc/{pid}"));
+    let bytes = std::fs::read(proc.join("cmdline")).ok()?;
+    let args = bytes.split(|b| *b == 0).map(OsStr::from_bytes);
+    match server_option(args)? {
+        Server::Socket(path) if path.is_relative() => {
+            let cwd = std::fs::read_link(proc.join("cwd")).ok()?;
+            Some(Server::Socket(cwd.join(path)))
+        }
+        server => Some(server),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn client_server(pid: u32) -> Option<Server> {
+    let args = output(
+        Command::new("/bin/ps")
+            .args(["-ww", "-p", &pid.to_string(), "-o", "args="])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .ok()?;
+    server_option(args.split_ascii_whitespace().map(OsStr::new))
+}
+
+// Only inspect global options. A session command can contain its own -L or -S.
+fn server_option<'a>(args: impl Iterator<Item = &'a OsStr>) -> Option<Server> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut args = args.skip(1);
+    let mut label = None;
+    while let Some(arg) = args.next() {
+        let Some(flags) = arg.as_bytes().strip_prefix(b"-") else {
+            break;
         };
-        let name = Path::new(command.trim())
-            .file_name()
-            .and_then(|s| s.to_str());
-        state.contains('+') && matches!(name, Some("tmux" | "tmux: client"))
-    })
+        if flags == b"-" {
+            break;
+        }
+        for (i, flag) in flags.iter().enumerate() {
+            if !matches!(flag, b'L' | b'S' | b'f' | b'T' | b'c') {
+                continue;
+            }
+            let value = match &flags[i + 1..] {
+                [] => args.next()?,
+                tail => OsStr::from_bytes(tail),
+            };
+            match flag {
+                b'L' => label = Some(Server::Label(value.into())),
+                b'S' => return Some(Server::Socket(value.into())),
+                _ => {}
+            }
+            break;
+        }
+    }
+    label
 }
 
 pub(super) struct Control {
@@ -246,12 +312,25 @@ mod tests {
 
     #[test]
     fn detects_only_foreground_tmux_clients() {
-        assert!(foreground_tmux("Ss /bin/fish\nS+ tmux\n"));
-        assert!(foreground_tmux(" S+ /opt/homebrew/bin/tmux\n"));
-        assert!(foreground_tmux("Ss fish\nS+ tmux: client\n"));
-        assert!(!foreground_tmux("S+ tmux: server\n"));
-        assert!(!foreground_tmux("S tmux\nS+ /usr/bin/ssh\n"));
-        assert!(!foreground_tmux("S+ tmux-helper\n"));
-        assert!(!foreground_tmux("S+ /bin/fish\n"));
+        assert_eq!(client_pid(" 1 S+ /opt/homebrew/bin/tmux"), Some(1));
+        assert_eq!(client_pid("42 S+ tmux: client"), Some(42));
+        assert_eq!(client_pid("2 S+ tmux: server"), None);
+        assert_eq!(client_pid("3 S tmux"), None);
+        assert_eq!(client_pid("4 S+ tmux-helper"), None);
+        assert_eq!(client_pid("5 S+ /bin/fish"), None);
+    }
+
+    #[test]
+    fn server_options_end_at_the_command() {
+        let parse = |args: &[&str]| server_option(args.iter().map(OsStr::new));
+        let main = Some(Server::Label("main".into()));
+        assert_eq!(parse(&["tmux", "-L", "main", "at"]), main);
+        assert_eq!(parse(&["tmux", "-f", "config", "-uLmain"]), main);
+        assert_eq!(
+            parse(&["tmux", "-L", "main", "-S", "/tmp/my socket", "attach"]),
+            Some(Server::Socket("/tmp/my socket".into()))
+        );
+        assert_eq!(parse(&["tmux", "new", "ssh", "-L", "other"]), None);
+        assert_eq!(parse(&["tmux", "-f", "-L", "at"]), None);
     }
 }

@@ -6,7 +6,6 @@ use std::thread;
 
 use serde::Deserialize;
 
-use super::client::Server;
 use super::identifier;
 use process::Process;
 
@@ -199,8 +198,7 @@ impl Agents {
         };
         let tx = requests.clone();
         thread::spawn(move || {
-            let watcher =
-                monitor::Watcher::new(Server::default(), tty, options, tx);
+            let watcher = monitor::Watcher::new(tty, options, tx);
             watcher.run(input, child, wake);
         });
         Self { requests }

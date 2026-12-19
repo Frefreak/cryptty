@@ -151,7 +151,7 @@ command_output:
 ```
 
 The keyboard binding action is `CopyCommandOutput`. Direct shells use
-OSC 133 command boundaries. Inside the local default tmux server, the
+OSC 133 command boundaries. Inside a local tmux server, the
 shortcut reads the rendered output in the active fish pane on demand
 (tmux 3.8). Progress displays therefore reflect their final text. Soft wraps
 count as part of the same line. When Cryptty cannot verify the complete
@@ -208,20 +208,23 @@ Hold Shift to select or Ctrl-Shift-click links during mouse capture.
 Trailing echoed `^C` is excluded from plain URLs and their word selection.
 
 While hovering or opening links, Cryptty queries a matching local
-client on tmux's default server. Pane snapshots preserve tmux's soft wraps,
-so URLs spanning pane rows open in full. During application mouse capture,
+client by terminal device. Cryptty reads the foreground tmux client's
+`-L` name or `-S` path and uses the default server when neither is given.
+On macOS, use absolute socket paths without spaces.
+Pane snapshots preserve tmux's soft wraps, so URLs spanning pane rows open
+in full. During application mouse capture,
 hold Ctrl-Shift as usual. Queries run asynchronously and stop when the
 interaction ends; an accepted click may finish after Ctrl is released.
 The idle connection closes after five seconds. No plugin or setting is
 required. Copy-mode snapshots use the currently visible scrolled content.
-Custom tmux sockets, remote servers, pane titles, and cropped viewports
+Remote servers, pane titles, and cropped viewports
 retain the original screen-based detection.
 Applications can copy text through OSC 52 to the system clipboard.
 
 ### tmux agent picker
 
-Press **Ctrl+Shift+A** in a focused Cryptty window attached to the local
-default tmux server. Type to filter by task title, project, program, or
+Press **Ctrl+Shift+A** in a focused Cryptty window attached to a local
+tmux server. Type to filter by task title, project, program, or
 location. Use ↑ and ↓ or Ctrl+P and Ctrl+N to select a pane. Navigation
 wraps at both ends of the filtered list. Enter switches
 the current client to that pane, including across sessions. Esc dismisses
@@ -295,7 +298,7 @@ point toward more content. Scroll locally with the wheel, trackpad, j/k,
 PageUp/PageDown or gg/G. The preview starts at the top and leaves tmux
 scrollback untouched.
 
-The shortcut uses the focused pane on the local default tmux server and
+The shortcut uses the focused pane on a local tmux server and
 the visible terminal grid in a plain Cryptty window. Math fonts ship with
 Cryptty. For Chinese labels, previews prefer an installed Simplified Chinese
 font such as Noto Sans CJK SC. Set `RATEX_UNICODE_FONT` to a font file path

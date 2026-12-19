@@ -104,11 +104,11 @@ fn real_tmux_split_recovers_url_and_tracks_layout_changes() {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
-    struct ServerGuard(std::path::PathBuf);
+    struct ServerGuard(OsString);
     impl Drop for ServerGuard {
         fn drop(&mut self) {
             let _ = Command::new("tmux")
-                .arg("-S")
+                .arg("-L")
                 .arg(&self.0)
                 .arg("kill-server")
                 .env_remove("TMUX")
@@ -116,11 +116,11 @@ fn real_tmux_split_recovers_url_and_tracks_layout_changes() {
         }
     }
     let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("tmux.sock");
+    let socket = directory.path().file_name().unwrap().to_owned();
     let _guard = ServerGuard(socket.clone());
     let run = |args: &[&str]| {
         let output = Command::new("tmux")
-            .arg("-S")
+            .arg("-L")
             .arg(&socket)
             .args(args)
             .env_remove("TMUX")
@@ -132,6 +132,8 @@ fn real_tmux_split_recovers_url_and_tracks_layout_changes() {
             String::from_utf8_lossy(&output.stderr)
         );
     };
+    let uuid = "01a281fa-4816-7783-a48e-a357e7718925";
+    let resume = format!("printf '%35s%s' 'codex resume ' {uuid}; sleep 30");
     run(&[
         "-f",
         "/dev/null",
@@ -143,7 +145,7 @@ fn real_tmux_split_recovers_url_and_tracks_layout_changes() {
         "81",
         "-y",
         "12",
-        "sleep 30",
+        &resume,
     ]);
     run(&["set-option", "-g", "status-position", "top"]);
     let uri = concat!(
@@ -155,8 +157,8 @@ fn real_tmux_split_recovers_url_and_tracks_layout_changes() {
     run(&["split-window", "-h", "-l", "40", "-t", "test", &command]);
     let command: Vec<OsString> = vec![
         "tmux".into(),
-        "-S".into(),
-        socket.clone().into(),
+        "-L".into(),
+        socket.clone(),
         "attach-session".into(),
         "-t".into(),
         "test".into(),
@@ -204,11 +206,9 @@ fn real_tmux_split_recovers_url_and_tracks_layout_changes() {
         .unwrap();
     assert!(output.status.success(), "{:?}", output);
     assert_ne!(terminal.link_at(p(1, 45)).unwrap().uri, uri);
-    let mut connection = client::Server {
-        socket: Some(socket.clone()),
-    }
-    .connect(&tty, &|| true)
-    .unwrap();
+    let server = client::Server::discover(&tty).unwrap();
+    assert_eq!(server, client::Server::Label((&socket).into()));
+    let mut connection = server.connect(&tty, &|| true).unwrap();
     let snapshot =
         Snapshot::capture(&mut connection, &tty, (81, 12), &|| true).unwrap();
     for point in [p(1, 45), p(2, 42), p(3, 42)] {
@@ -223,6 +223,27 @@ fn real_tmux_split_recovers_url_and_tracks_layout_changes() {
                 .all(|range| range.start.col >= 41 && range.end.col <= 81)
         );
     }
+    let TextSnapshot::Ready(panes) =
+        snapshot.text(&terminal, SnapshotPolicy::UseFrozenRows)
+    else {
+        panic!("missing marker snapshot");
+    };
+    let mut markers = crate::marker::Session::new(
+        terminal.visible_snapshot(),
+        panes,
+        &crate::marker::Options::default(),
+    );
+    let target = markers
+        .visible_targets()
+        .into_iter()
+        .find(|t| t.text == uuid)
+        .expect("standalone UUID");
+    assert_eq!(target.segments.len(), 2);
+    let mut action = crate::vim::Action::Stay;
+    for ch in target.label.chars() {
+        action = markers.key(crate::vim::Key::Char(ch));
+    }
+    assert!(matches!(action, crate::vim::Action::Copy(text) if text == uuid));
     let before = Instant::now();
     for _ in 0..50 {
         Snapshot::capture(&mut connection, &tty, (81, 12), &|| true).unwrap();

@@ -42,16 +42,21 @@ impl Worker {
                 let current =
                     || generation.load(Ordering::Relaxed) == request.generation;
                 let result = (|| {
-                    if connection.is_none() {
-                        connection =
-                            Some(Server::default().connect(&tty, &current)?);
+                    let capture = |control: &mut super::client::Control| {
+                        Snapshot::capture(control, &tty, request.size, &current)
+                    };
+                    // A different server may now own the same terminal.
+                    if let Some(control) = &mut connection
+                        && let Ok(snapshot) = capture(control)
+                    {
+                        return Ok(snapshot);
                     }
-                    Snapshot::capture(
-                        connection.as_mut().unwrap(),
-                        &tty,
-                        request.size,
-                        &current,
-                    )
+                    connection = None;
+                    anyhow::ensure!(current(), "tmux request canceled");
+                    let server = Server::discover(&tty)
+                        .ok_or_else(|| anyhow::anyhow!("no tmux client"))?;
+                    let control = server.connect(&tty, &current)?;
+                    capture(connection.insert(control))
                 })();
                 let failed =
                     result.as_ref().err().filter(|_| connection.is_some()).map(
@@ -61,7 +66,7 @@ impl Worker {
                     e.downcast_ref::<std::io::Error>().is_some_and(|e| {
                         e.kind() == std::io::ErrorKind::NotFound
                     })
-                }) && super::client::tmux_running(&tty);
+                });
                 if result.is_err() {
                     connection = None;
                 }
@@ -168,6 +173,12 @@ impl Integration {
             self.snapshot = None;
             self.dirty = true;
         }
+    }
+
+    // Discard stale hover results and skip the retry interval on mode entry.
+    pub fn request_snapshot(&mut self) {
+        self.invalidate();
+        self.next_request = Instant::now();
     }
 
     pub fn update(&mut self, active: bool, size: (usize, usize), now: Instant) {
@@ -327,6 +338,33 @@ mod tests {
                 Lookup::Unavailable
             ));
         }
+    }
+
+    #[test]
+    fn shortcut_bypasses_hover_backoff() {
+        let (requests, receive) = mpsc::channel();
+        let (send, responses) = mpsc::channel();
+        let mut integration =
+            Integration::new(Some("/dev/pts/1".into()), || {});
+        integration.worker = Some(Worker {
+            requests,
+            responses,
+        });
+        let now = Instant::now();
+        integration.update(true, (80, 24), now);
+        let request = receive.try_recv().unwrap();
+        send.send(Response {
+            generation: request.generation,
+            failed: Some("detached".into()),
+            snapshot: None,
+            missing_binary: false,
+        })
+        .unwrap();
+        integration.update(true, (80, 24), now);
+        assert!(receive.try_recv().is_err());
+        integration.request_snapshot();
+        integration.update(true, (80, 24), Instant::now());
+        assert_eq!(receive.try_recv().unwrap().size, (80, 24));
     }
 
     #[test]
