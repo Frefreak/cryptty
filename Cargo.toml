@@ -5,6 +5,7 @@ edition = "2024"
 description = "A small terminal for macOS and Linux"
 
 [dependencies]
+cryptty-remote = { path = "remote" }
 ratex-parser = { version = "0.1.16", default-features = false }
 ratex-layout = { version = "0.1.16", default-features = false }
 ratex-render = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
@@ -34,7 +35,7 @@ nucleo-matcher = "0.3.1"
 regex = "1"
 shell-words = "1"
 arboard = { version = "3.6", default-features = false, features = [
-    "wayland-data-control",
+    "wayland-data-control", "image-data",
 ] }
 winit = { version = "0.30", default-features = false, features = [
     "rwh_06", "wayland", "wayland-dlopen", "wayland-csd-adwaita", "serde",

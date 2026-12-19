@@ -20,6 +20,7 @@ build:
 	$(CARGO) build --release --locked
 
 test:
+	$(CARGO) test --locked --manifest-path remote/Cargo.toml
 	$(CARGO) test --locked
 
 macos-app:
@@ -36,6 +37,7 @@ install-linux:
 	  { echo 'install-linux requires Linux' >&2; exit 1; }
 	@command -v desktop-file-edit >/dev/null || \
 	  { echo 'install-linux requires desktop-file-utils' >&2; exit 1; }
+	./scripts/install-remote "$(PREFIX)/lib/cryptty"
 	$(CARGO) install --path . --locked --root "$(PREFIX)"
 	install -Dm755 scripts/cimg "$(PREFIX)/bin/cimg"
 	install -Dm644 assets/cryptty-linux-512.png \

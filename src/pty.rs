@@ -41,6 +41,16 @@ impl Pty {
         size: PtySize,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::spawn_with_ssh(command, size, wake, Default::default())
+    }
+
+    pub fn spawn_with_ssh(
+        command: &[OsString],
+        size: PtySize,
+        wake: impl Fn() + Send + Sync + 'static,
+        policy: crate::config::SshInstall,
+    ) -> Result<Self> {
+        use crate::config::SshInstall;
         let pair = native_pty_system().openpty(size)?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
@@ -57,6 +67,23 @@ impl Pty {
             cmd.cwd(dir);
         }
         cmd.env_remove(NEW_WINDOW_DIRECTORY);
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(prefix) = exe.parent().and_then(|bin| bin.parent())
+        {
+            let root = prefix.join("lib/cryptty");
+            if root.join("bin/ssh").is_file() {
+                cmd.env("PATH", cryptty_remote::wrapper_path(&root)?);
+                cmd.env("CRYPTTY_REMOTE", "1");
+                cmd.env(
+                    "CRYPTTY_SSH_INSTALL",
+                    match policy {
+                        SshInstall::Ask => "ask",
+                        SshInstall::Auto => "auto",
+                        SshInstall::Never => "never",
+                    },
+                );
+            }
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "cryptty");

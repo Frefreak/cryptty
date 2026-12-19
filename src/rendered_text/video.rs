@@ -29,6 +29,7 @@ pub(super) fn format(path: &Path) -> Option<&'static CStr> {
 }
 
 pub(crate) struct Clip {
+    pub(super) download: Option<tempfile::NamedTempFile>,
     path: PathBuf,
     format: &'static CStr,
     duration: f64,
@@ -57,6 +58,7 @@ pub(super) fn poster(
     Ok((
         frame,
         Clip {
+            download: None,
             path,
             format,
             duration,

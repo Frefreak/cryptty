@@ -4,7 +4,7 @@ use portable_pty::PtySize;
 
 use super::*;
 use crate::pty::Pty;
-use crate::tmux::client::Server;
+use crate::tmux::client::{ClientServer, Server};
 
 fn eventually(mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(4);

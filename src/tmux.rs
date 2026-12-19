@@ -14,7 +14,7 @@ mod integration;
 #[cfg(test)]
 mod tests;
 
-use client::{Control, quote};
+use client::{ClientServer, Control, quote};
 pub use integration::Integration;
 
 const CLIENT_FORMAT: &str = concat!(
@@ -157,6 +157,37 @@ pub struct PaneText {
 }
 
 impl PaneText {
+    /// Restrict remote captures to cells already visible in the frozen pane.
+    pub fn remote_pane(&self, capture: &str) -> Option<Self> {
+        let (bounds, text) = capture.split_once('\n')?;
+        let mut fields = bounds.split_whitespace();
+        let col: usize = fields.next()?.parse().ok()?;
+        let row: usize = fields.next()?.parse().ok()?;
+        let width: usize = fields.next()?.parse().ok()?;
+        let height: usize = fields.next()?.parse().ok()?;
+        if width == 0
+            || height == 0
+            || col.checked_add(width)? > self.terminal.cols()
+            || row.checked_add(height)? > self.terminal.rows.len()
+        {
+            return None;
+        }
+        let (physical, logical) = text.split_once('\0')?;
+        if text.contains('\x1b') {
+            return None;
+        }
+        let terminal = pane_terminal(width, height, physical, logical)?;
+        let pane = PaneText {
+            origin: Position { row, col },
+            terminal,
+        };
+        let mut visible =
+            CapturedPane::Application(pane).visible(&self.terminal)?;
+        visible.origin.col += self.origin.col;
+        visible.origin.row += self.origin.row;
+        Some(visible)
+    }
+
     fn local_position(&self, position: Position) -> Option<Position> {
         let row = position.row.checked_sub(self.origin.row)?;
         let col = position.col.checked_sub(self.origin.col)?;

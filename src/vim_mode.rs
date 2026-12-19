@@ -321,7 +321,16 @@ impl View {
             Action::Exit => self.leave_vim(),
             Action::OpenMedia(path) => {
                 self.leave_vim();
-                if path.is_absolute() && path.is_file() {
+                if let Some(tty) = self.pty.tty_name()
+                    && !cryptty_remote::Connection::is_local(&tty)
+                {
+                    let message = "Use Ctrl+Shift+L for remote @media previews";
+                    self.renderer.set_notice(Some(message));
+                    self.notice = Some((
+                        message.into(),
+                        Instant::now() + Duration::from_secs(3),
+                    ));
+                } else if path.is_absolute() && path.is_file() {
                     crate::interaction::open_external(path.as_os_str());
                 } else {
                     eprintln!(

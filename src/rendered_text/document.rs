@@ -53,10 +53,20 @@ impl Terminal {
 }
 
 pub fn prepare(
+    screen: Terminal,
+    pane: PaneText,
+    options: &Options,
+    current: &impl Fn() -> bool,
+) -> Result<Option<Terminal>> {
+    prepare_with_remote(screen, pane, options, current, None)
+}
+
+pub fn prepare_with_remote(
     mut screen: Terminal,
     pane: PaneText,
     options: &Options,
     current: &impl Fn() -> bool,
+    remote: Option<&cryptty_remote::Connection>,
 ) -> Result<Option<Terminal>> {
     let style = Style {
         cell: screen.cell_pixels,
@@ -68,7 +78,7 @@ pub fn prepare(
         .any(|f| matches!(f, Format::Image | Format::Video))
     {
         screen.document =
-            layout(&pane, &screen, options, current).map(Box::new);
+            layout(&pane, &screen, options, current, remote).map(Box::new);
     }
     match super::render(&pane, options, style, current) {
         Ok(blocks) => screen.rendered_blocks = blocks,
@@ -111,12 +121,23 @@ pub(crate) fn reference(line: &str) -> Option<&str> {
 fn load(
     path: &str,
     cwd: Option<&Path>,
+    remote: Option<&cryptty_remote::Connection>,
     width: usize,
     options: &Options,
     current: &impl Fn() -> bool,
 ) -> Result<(Raster, Option<video::Clip>)> {
+    let format = video::format(Path::new(path));
+    let kind = if format.is_some() {
+        Format::Video
+    } else {
+        Format::Image
+    };
+    ensure!(options.enabled.contains(&kind), "Media disabled");
+    let download = remote.map(|conn| conn.download(path)).transpose()?;
     let path = Path::new(path);
-    let path = if path.is_absolute() {
+    let path = if let Some(file) = &download {
+        file.path().to_owned()
+    } else if path.is_absolute() {
         path.to_owned()
     } else if let Ok(rest) = path.strip_prefix("~") {
         std::env::home_dir()
@@ -127,12 +148,11 @@ fn load(
             .ok_or_else(|| anyhow::anyhow!("No working directory"))?
             .join(path)
     };
-    if let Some(format) = video::format(&path) {
-        ensure!(options.enabled.contains(&Format::Video), "Video disabled");
-        let (image, clip) = video::poster(path, format, width, current)?;
+    if let Some(format) = format {
+        let (image, mut clip) = video::poster(path, format, width, current)?;
+        clip.download = download;
         return Ok((image, Some(clip)));
     }
-    ensure!(options.enabled.contains(&Format::Image), "Images disabled");
     Ok((load_image(&path, width)?, None))
 }
 
@@ -173,6 +193,7 @@ fn layout(
     screen: &Terminal,
     options: &Options,
     current: &impl Fn() -> bool,
+    remote: Option<&cryptty_remote::Connection>,
 ) -> Option<Layout> {
     let cell = screen.cell_pixels;
     let (cw, ch) = (cell.0 as usize, cell.1 as usize);
@@ -210,6 +231,7 @@ fn layout(
             && let Ok((image, clip)) = load(
                 path,
                 terminal.working_directory.as_deref(),
+                remote,
                 width,
                 options,
                 current,

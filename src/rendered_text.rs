@@ -8,8 +8,8 @@ use anyhow::Result;
 mod document;
 mod latex;
 pub(crate) mod video;
-pub use document::prepare;
 pub(crate) use document::{Layout, reference};
+pub use document::{prepare, prepare_with_remote};
 use serde::Deserialize;
 
 use crate::graphics::Raster;

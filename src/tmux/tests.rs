@@ -528,3 +528,22 @@ fn focused_media_ignores_an_unavailable_neighbour() {
     assert_eq!(targets[0].text, "/work/clip.mp4");
     assert_eq!(targets[0].segments[0].start, p(0, 16));
 }
+
+#[test]
+fn remote_pane_uses_visible_cells_and_preserves_soft_wraps() {
+    let mut screen = Terminal::new(10, 2);
+    screen.feed(b"test|https\r\nelse|://a/");
+    let pane = PaneText {
+        origin: p(2, 3),
+        terminal: screen,
+    };
+    let remote = pane
+        .remote_pane("5 0 5 2\nhttps\n://a/\n\0https://a/\n")
+        .unwrap();
+    assert_eq!(remote.origin, p(2, 8));
+    assert_eq!(remote.terminal.rows[0].wrapped, Some(5));
+    assert!(
+        pane.remote_pane("8 0 5 2\nhttps\n://a/\n\0https://a/\n")
+            .is_none()
+    );
+}

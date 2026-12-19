@@ -71,6 +71,10 @@ def main():
         # Preserve the process name used by per-app keyboard rules.
         binary = contents / "MacOS/cryptty"
         shutil.copy2(executable, binary)
+        subprocess.run(
+            [root / "scripts/install-remote", contents / "lib/cryptty"],
+            check=True,
+        )
         launcher = contents / "MacOS/cryptty-launcher"
         subprocess.run(
             ["xcrun", "clang", "-O2", "-Wall", "-Wextra", "-Werror",

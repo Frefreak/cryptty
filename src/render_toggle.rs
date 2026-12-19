@@ -30,6 +30,21 @@ impl Drop for Request {
     }
 }
 
+fn preview_connection(
+    tty: &std::path::Path,
+    pane: &mut tmux::PaneText,
+) -> anyhow::Result<Option<cryptty_remote::Connection>> {
+    let remote = cryptty_remote::Connection::current(tty)?;
+    if let Some(remote) = &remote {
+        for capture in remote.pane_capture()? {
+            *pane = pane
+                .remote_pane(&capture)
+                .ok_or_else(|| anyhow::anyhow!("Remote pane changed"))?;
+        }
+    }
+    Ok(remote)
+}
+
 impl View {
     pub(super) fn preview_screen(&self) -> Option<&Terminal> {
         match &self.preview {
@@ -56,7 +71,7 @@ impl View {
         }
         let screen = self.terminal.visible_snapshot();
         let tty = self.pty.tty_name();
-        let options = self.render_options.clone();
+        let mut options = self.render_options.clone();
         let proxy = self.proxy.clone();
         let (send, receive) = mpsc::channel();
         let active = Arc::new(AtomicBool::new(true));
@@ -70,8 +85,30 @@ impl View {
         std::thread::spawn(move || {
             let current = || active.load(Ordering::Relaxed);
             let result = tmux::focused_text(tty.as_deref(), &screen, &current)
-                .and_then(|pane| {
-                    rendered_text::prepare(screen, pane, &options, &current)
+                .and_then(|mut pane| {
+                    let media = options
+                        .enabled
+                        .iter()
+                        .any(|f| *f != rendered_text::Format::Latex);
+                    let lookup = tty
+                        .as_deref()
+                        .filter(|_| media)
+                        .map(|tty| preview_connection(tty, &mut pane))
+                        .transpose()
+                        .map(Option::flatten);
+                    let remote = lookup.unwrap_or_else(|_| {
+                        options
+                            .enabled
+                            .retain(|f| *f == rendered_text::Format::Latex);
+                        None
+                    });
+                    rendered_text::prepare_with_remote(
+                        screen,
+                        pane,
+                        &options,
+                        &current,
+                        remote.as_ref(),
+                    )
                 });
             if send.send(result).is_ok() {
                 let _ = proxy.send_event(());

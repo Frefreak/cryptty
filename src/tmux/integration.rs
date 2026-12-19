@@ -5,7 +5,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Lookup, Snapshot, client::Server};
+use super::{
+    Lookup, Snapshot,
+    client::{ClientServer, Server},
+};
 use crate::terminal::{Position, Terminal};
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(100);

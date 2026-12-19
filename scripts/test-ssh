@@ -1,0 +1,211 @@
+#!/usr/bin/env -S uv run --offline --script
+"""Linux-only integration test using two disposable loopback OpenSSH servers."""
+
+import json
+import os
+import pty
+import select
+import socket
+import subprocess as sp
+import tempfile
+import termios
+import time
+from pathlib import Path
+
+
+def start(home, key, host_key):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    home.mkdir()
+    for profile in (".bashrc", ".bash_profile"):
+        (home / profile).write_text(f"PS1='READY-{home.name}>'\n")
+    launcher = home / "run"
+    launcher.write_text(f"""#!/bin/sh
+export HOME='{home}'
+export SHELL=/bin/bash
+export PATH=/usr/bin:/bin
+cd "$HOME" || exit 1
+exec /bin/bash -c "${{SSH_ORIGINAL_COMMAND:-/bin/bash}}"
+""")
+    launcher.chmod(0o700)
+    config = home / "sshd"
+    config.write_text(f"""ListenAddress 127.0.0.1
+Port {port}
+HostKey {host_key}
+AuthorizedKeysFile {key}.pub
+PidFile {home}/pid
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+ForceCommand {launcher}
+DisableForwarding yes
+LogLevel ERROR
+""")
+    return port, sp.Popen(["/usr/bin/sshd", "-D", "-e", "-f", config])
+
+
+def exercise(root, wrapper, test, mode, accept):
+    config = root / "config"
+    pid, fd = pty.fork()
+    if pid == 0:
+        termios.tcsetwinsize(0, (24, 100))
+        os.environ.update(
+            TERM_PROGRAM="cryptty",
+            HOME=str(root / "local"),
+            CRYPTTY_SSH_INSTALL=mode,
+            TERM="xterm",
+        )
+        os.execv(wrapper, ["ssh", "-tt", "-F", str(config), "A"])
+
+    def send(line):
+        os.write(fd, (line + "\n").encode())
+
+    def expect(text, after=""):
+        deadline = time.monotonic() + 15
+        buf = b""
+        while True:
+            visible = buf.partition(after.encode())[2] if after else buf
+            if text.encode() in visible:
+                return
+            if time.monotonic() > deadline:
+                raise RuntimeError((text, buf[-500:]))
+            if select.select([fd], [], [], 0.2)[0]:
+                buf += os.read(fd, 4096)
+
+    def check(split=False):
+        tty = os.readlink(f"/proc/{pid}/fd/0")
+        env = dict(os.environ, CRYPTTY_TEST_TTY=tty)
+        if split:
+            env["CRYPTTY_TEST_SPLIT"] = "1"
+        sp.run(
+            [test, "ssh_image_round_trip", "--ignored", "--nocapture"],
+            env=env,
+            check=True,
+            timeout=45,
+        )
+
+    try:
+        if mode == "ask" and accept is not None:
+            expect("[y/N]")
+            send("y" if accept else "n")
+        expect("READY-A>")
+        if not accept:
+            assert not (root / "A/.local/lib/cryptty").exists()
+        else:
+            check()
+            send(f"ssh -F {config} B")
+            if mode == "ask":
+                expect("[y/N]")
+                send("y")
+            expect("READY-B>")
+            check()
+            sock = root / "tmux"
+            send(f"tmux -S {sock} -f /dev/null new -s test")
+            expect("[test]")
+            sp.run(
+                [
+                    "tmux",
+                    "-S",
+                    sock,
+                    "split-window",
+                    "-dh",
+                    "echo NEIGHBOR; sleep 30",
+                ],
+                check=True,
+            )
+            send("echo FOCUSED")
+            expect("FOCUSED")
+            time.sleep(0.2)
+            check(split=True)
+            sp.run(["tmux", "-S", sock, "kill-server"], check=True)
+            expect("READY-B>", after="[server exited]")
+            send("exit 0")
+            expect("READY-A>")
+            check()
+        send("exit 0")
+        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        assert code == 0, code
+    finally:
+        os.close(fd)
+
+
+def run(root, wrapper, test):
+    key, host = root / "client", root / "host"
+    for path in (key, host):
+        sp.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path],
+            check=True,
+        )
+    servers = []
+    try:
+        (root / "local").mkdir()
+        config = root / "config"
+        with config.open("w") as cfg, (root / "known").open("w") as known:
+            for name in ("A", "B"):
+                port, server = start(root / name, key, host)
+                servers.append(server)
+                cfg.write(f"Host {name}\n Port {port}\n")
+                public = (root / "host.pub").read_text()
+                known.write(f"[127.0.0.1]:{port} {public}")
+            cfg.write(f"""Host *
+ HostName 127.0.0.1
+ IdentityFile {key}
+ UserKnownHostsFile {root}/known
+ IdentitiesOnly yes
+ BatchMode yes
+ LogLevel ERROR
+""")
+        time.sleep(0.4)
+        for name in ("A", "B"):
+            out = sp.check_output(
+                ["/usr/bin/ssh", "-F", config, name, "pwd"], text=True
+            )
+            if out.strip() != str(root / name):
+                raise RuntimeError("Test HOME isolation failed")
+        exercise(root, wrapper, test, "never", None)
+        exercise(root, wrapper, test, "ask", False)
+        exercise(root, wrapper, test, "ask", None)
+        decisions = root / "local/.local/state/cryptty/hosts"
+        for file in decisions.iterdir():
+            assert file.read_text() == "never"
+            file.unlink()
+        exercise(root, wrapper, test, "ask", True)
+        assert [p.read_text() for p in decisions.iterdir()] == ["auto"]
+        helper = root / "A/.local/lib/cryptty/cryptty-remote"
+        helper.unlink()
+        helper.write_text("#!/bin/sh\necho 0\n")
+        helper.chmod(0o700)
+        exercise(root, wrapper, test, "auto", True)
+        assert helper.is_symlink()
+    finally:
+        for server in servers:
+            server.terminate()
+            server.wait()
+
+
+if __name__ == "__main__":
+    os.chdir(Path(__file__).resolve().parents[1])
+    base = Path("target/ssh-test").resolve()
+    if os.geteuid() == 0 or any(c in str(base) for c in " '\n"):
+        raise RuntimeError("Use an unprivileged account and a simple path")
+    sp.run(["./scripts/install-remote", base / "lib/cryptty"], check=True)
+    build = sp.check_output(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--bin",
+            "cryptty",
+            "--no-run",
+            "--message-format=json",
+        ],
+        text=True,
+    )
+    binary = next(
+        obj["executable"]
+        for obj in map(json.loads, build.splitlines())
+        if obj.get("executable")
+    )
+    with tempfile.TemporaryDirectory(dir=base) as tmp:
+        run(Path(tmp), base / "lib/cryptty/bin/ssh", binary)

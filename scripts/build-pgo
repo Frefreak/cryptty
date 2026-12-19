@@ -42,9 +42,9 @@ trap 'exit 143' TERM
 signature=$(
     {
         rustc -vV
-        "${hash[@]}" Cargo.toml Cargo.lock scripts/build-pgo \
+        "${hash[@]}" Cargo.toml Cargo.lock remote/Cargo.toml scripts/build-pgo \
             scripts/pgo-workload.py
-        find src -type f -exec "${hash[@]}" {} + | LC_ALL=C sort
+        find src remote/src -type f -exec "${hash[@]}" {} + | LC_ALL=C sort
     } | "${hash[@]}" | cut -d ' ' -f 1
 )
 training="$out/.training"
@@ -94,6 +94,7 @@ export RUSTFLAGS="-Cprofile-use=$profile"
 RUSTFLAGS+=' -Cllvm-args=-pgo-warn-missing-function'
 cargo build --release --locked --target "$host"
 if [[ $install_requested == true ]]; then
+    ./scripts/install-remote "${PREFIX:-$HOME/.local}/lib/cryptty"
     install_args=()
     shortcut_bin="$HOME/.local/bin"
     if [[ $(uname -s) == Linux ]]; then

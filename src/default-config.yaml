@@ -1,3 +1,5 @@
+# Remote helper installation for new shells: ask, auto, never.
+ssh_install: ask
 font:
   family: FantasqueSansM Nerd Font Mono
   # Font size in points.

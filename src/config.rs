@@ -18,6 +18,7 @@ pub use keyboard::Keyboard;
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub ssh_install: SshInstall,
     pub font: Font,
     pub window: Window,
     pub colors: Colors,
@@ -57,6 +58,15 @@ impl Default for Selection {
             word_characters: "/\\._-~:@%+=,#?".into(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SshInstall {
+    #[default]
+    Ask,
+    Auto,
+    Never,
 }
 
 impl Config {

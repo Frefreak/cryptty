@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+cd "$(dirname "$0")/.."
+out=${1:?expected installation directory}
+target=$PWD/target/remote
+mkdir -p "$out/bin"
+for arch in aarch64 x86_64; do
+    triple=$arch-unknown-linux-musl
+    cargo +stable build --locked --release --manifest-path remote/Cargo.toml \
+        --target-dir "$target" --target "$triple" \
+        --config "target.$triple.linker='rust-lld'"
+    install -m755 "$target/$triple/release/cryptty-remote" "$out/$arch.new"
+    mv -f "$out/$arch.new" "$out/$arch"
+done
+if [[ $(uname) == Linux ]]; then
+    ln -sfn "$(uname -m)" "$out/cryptty-remote"
+else
+    cargo build --locked --release --manifest-path remote/Cargo.toml \
+        --target-dir "$target"
+    install -m755 "$target/release/cryptty-remote" "$out/cryptty-remote"
+fi
+ln -sfn ../cryptty-remote "$out/bin/ssh"

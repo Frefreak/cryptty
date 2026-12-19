@@ -7,6 +7,13 @@ cargo build --release --locked
 ./target/release/cryptty
 ```
 
+The installers bundle the SSH helper for Linux x86-64 and ARM64. Prepare
+the stable Rust targets once before using the install or app bundle targets.
+
+```fish
+rustup target add --toolchain stable aarch64-unknown-linux-musl x86_64-unknown-linux-musl
+```
+
 On macOS, build or install an application searchable as **Cryptty**:
 
 ```fish
@@ -259,6 +266,50 @@ set -g window-status-format "\
 #{?#{P:#{?#{==:#{@cryptty_alert},blocked},1,}},#[bg=colour210],} #I:#P #W "
 ```
 
+### SSH images
+
+The Linux and macOS installers include a private `ssh` wrapper. Cryptty
+prepends its directory to PATH for new shells. Existing shells and tmux
+servers keep their environment. Check `command -v ssh` if a login profile
+resets PATH. On Linux the default path ends in `lib/cryptty/bin/ssh`.
+Use `/usr/bin/ssh` to bypass the wrapper for a single connection.
+
+Run `ssh dev` as usual. Interactive logins use system OpenSSH and a private
+multiplexed connection. Commands, file transfers, explicit forwards and
+unrecognized options go straight to OpenSSH. The wrapper uses an ordinary
+command channel for each media request. Servers must permit concurrent
+sessions and remote commands. The Linux helper needs `sh`, `tar`, `/bin/ps`
+and procfs. Each enhanced login prepends its private wrapper to PATH for
+further hops. No system service or shell configuration changes are needed.
+
+Set `ssh_install` in `cryptty.yaml` and start a new window.
+
+- `ask` (default) prompts before installing or upgrading. The wrapper saves
+  each answer under `~/.local/state/cryptty/hosts/` on the machine starting
+  that hop. Delete the matching user, hostname and port entry to ask again.
+- `auto` installs and updates without prompting, including subsequent hops.
+- `never` skips discovery and invokes system SSH directly.
+
+The remote files live in `~/.local/lib/cryptty/`. Both Linux binaries travel
+together so a second hop may use a different architecture. A declined
+installation leaves the destination unchanged.
+
+With an enhanced session in the foreground, press Ctrl+Shift+V to upload
+a clipboard image as PNG and paste its absolute path into the active
+application. Text takes precedence when the clipboard contains both.
+Uploaded files belong to the login and are deleted on normal shell exit.
+Save a copy before disconnecting if a background job needs it later.
+
+Press Ctrl+Shift+L to preview a standalone `@media(path)` line. Relative
+paths use the remote foreground process's working directory. Transfers
+are limited to 64 MiB per file. The helper follows the active tmux pane
+and nested SSH connections. If the remote file cannot be read, the
+reference stays as text. Ctrl+Shift+E remains a local file opener.
+
+On Linux, run `./scripts/test-ssh` as an unprivileged user for the loopback
+test. It uses temporary OpenSSH servers and keys, Bash, tmux and Python
+3.11 or newer. The checkout must allow sshd's normal ownership checks.
+
 ### Read-only previews
 
 Press Ctrl+Shift+L for a read-only preview of the visible pane.
@@ -270,7 +321,7 @@ With no renderable content the shortcut leaves the terminal live.
 Use `\( … \)` within prose or put `\[` at the end of a line and `\]`
 at the start of a later line. Math stays inside its original cells.
 
-Put each local image or video on its own logical line. Use `@media(path)`
+Put each image or video on its own logical line. Use `@media(path)`
 in clients such as Codex that hide Markdown image paths. Markdown image
 syntax also works when the terminal receives the full reference.
 
@@ -281,7 +332,7 @@ syntax also works when the terminal receives the full reference.
 ~~~
 
 Whitespace around the reference and terminal soft wraps are fine.
-Local PNG and JPEG files fit the pane width without upscaling. Use an
+PNG and JPEG files fit the pane width without upscaling. Use an
 absolute path, ~/ or a path relative to the known pane working directory.
 Unavailable files retain their source text. Plain paths still work with
 Ctrl+Shift+E.

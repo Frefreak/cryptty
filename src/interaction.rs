@@ -1,4 +1,9 @@
 use std::process::{Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -17,6 +22,7 @@ mod hover;
 #[derive(Default)]
 pub(super) struct Interaction {
     clipboard: Option<arboard::Clipboard>,
+    pub(super) image_paste: Option<ImagePaste>,
     pointer: (f64, f64),
     buttons: [bool; 3],
     last_motion: Option<(usize, usize)>,
@@ -26,6 +32,17 @@ pub(super) struct Interaction {
     pointer_inside: bool,
     pending_link: Option<PendingLink>,
     hover: hover::Hover,
+}
+
+pub(super) struct ImagePaste {
+    result: mpsc::Receiver<Result<String>>,
+    active: Arc<AtomicBool>,
+}
+
+impl Drop for ImagePaste {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Relaxed);
+    }
 }
 
 struct PendingLink {
@@ -392,14 +409,59 @@ impl View {
 
     pub(super) fn paste(&mut self) {
         let result = (|| -> Result<()> {
-            let text = self.interaction.clipboard()?.get_text()?;
-            self.clear_selection();
-            self.window.request_redraw();
-            self.send_input(input::paste(&text, self.terminal.bracketed_paste))
+            let clipboard = self.interaction.clipboard()?;
+            if let Ok(text) = clipboard.get_text() {
+                self.clear_selection();
+                self.window.request_redraw();
+                return self.send_input(input::paste(
+                    &text,
+                    self.terminal.bracketed_paste,
+                ));
+            }
+            let image = clipboard.get_image()?.to_owned_img();
+            let tty = self
+                .pty
+                .tty_name()
+                .ok_or_else(|| anyhow::anyhow!("Missing TTY"))?;
+            let (send, result) = mpsc::channel();
+            let active = Arc::new(AtomicBool::new(true));
+            self.interaction.image_paste = Some(ImagePaste {
+                result,
+                active: active.clone(),
+            });
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                if send.send(upload_image(&tty, image, &active)).is_ok() {
+                    let _ = proxy.send_event(());
+                }
+            });
+            Ok(())
         })();
         if let Err(error) = result {
             eprintln!("Cryptty: paste failed: {error}");
         }
+    }
+
+    pub(super) fn refresh_image_paste(&mut self) {
+        let Some(rx) = &self.interaction.image_paste else {
+            return;
+        };
+        let result = match rx.result.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err(anyhow::anyhow!("Upload stopped")),
+        };
+        self.interaction.image_paste = None;
+        if let Err(error) = result.and_then(|path| {
+            self.clear_selection();
+            self.send_input(input::paste(&path, self.terminal.bracketed_paste))
+        }) {
+            let message = format!("Image paste failed: {error}");
+            self.renderer.set_notice(Some(&message));
+            self.notice =
+                Some((message, Instant::now() + Duration::from_secs(3)));
+        }
+        self.window.request_redraw();
     }
 
     pub(super) fn apply_effects(&mut self) {
@@ -610,6 +672,36 @@ impl View {
     }
 }
 
+fn upload_image(
+    tty: &std::path::Path,
+    image: arboard::ImageData<'_>,
+    active: &AtomicBool,
+) -> Result<String> {
+    use cryptty_remote::Connection;
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+
+    let remote = Connection::current(tty)?
+        .ok_or_else(|| anyhow::anyhow!("No enhanced SSH connection"))?;
+    anyhow::ensure!(
+        image.bytes.len() <= cryptty_remote::LIMIT,
+        "Image too large"
+    );
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes).write_image(
+        &image.bytes,
+        image.width.try_into()?,
+        image.height.try_into()?,
+        ExtendedColorType::Rgba8,
+    )?;
+    anyhow::ensure!(active.load(Ordering::Relaxed), "Paste cancelled");
+    let path = remote.upload(&bytes)?;
+    anyhow::ensure!(
+        Connection::current(tty)?.as_ref() == Some(&remote),
+        "SSH focus changed"
+    );
+    Ok(path)
+}
+
 fn open_link(uri: &str) {
     if !supported_uri(uri) {
         return;
@@ -636,6 +728,58 @@ pub(crate) fn open_external(uri: &std::ffi::OsStr) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "run by scripts/test-ssh with an isolated SSH PTY"]
+    fn ssh_image_round_trip() {
+        use cryptty::{rendered_text, terminal::Terminal, tmux::PaneText};
+        let tty = std::path::PathBuf::from(
+            std::env::var_os("CRYPTTY_TEST_TTY").unwrap(),
+        );
+        let rgba: Vec<u8> = (0..512 * 512 * 4u32)
+            .map(|i| (i.wrapping_mul(0x9e3779b9) >> (i % 24)) as u8)
+            .collect();
+        let image = arboard::ImageData {
+            width: 512,
+            height: 512,
+            bytes: (&rgba[..]).into(),
+        };
+        let path = upload_image(&tty, image, &AtomicBool::new(true)).unwrap();
+        let remote =
+            cryptty_remote::Connection::current(&tty).unwrap().unwrap();
+        let file = remote.download(&path).unwrap();
+        let bytes = std::fs::read(file.path()).unwrap();
+        assert_eq!(
+            image::load_from_memory(&bytes)
+                .unwrap()
+                .into_rgba8()
+                .as_raw(),
+            &rgba
+        );
+        let mut terminal = Terminal::new(100, 24);
+        terminal.feed(format!("@media({path})").as_bytes());
+        let pane = PaneText {
+            origin: Position { row: 0, col: 0 },
+            terminal: terminal.visible_snapshot(),
+        };
+        assert!(
+            rendered_text::prepare_with_remote(
+                terminal,
+                pane,
+                &Default::default(),
+                &|| true,
+                Some(&remote)
+            )
+            .unwrap()
+            .is_some()
+        );
+        let captures = remote.pane_capture().unwrap();
+        if std::env::var_os("CRYPTTY_TEST_SPLIT").is_some() {
+            assert_eq!(captures.len(), 1);
+            assert!(captures[0].contains("FOCUSED"));
+            assert!(!captures[0].contains("NEIGHBOR"));
+        }
+    }
 
     fn pixels(x: f64, y: f64) -> MouseScrollDelta {
         MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(x, y))

@@ -1,4 +1,6 @@
 # User configuration. Press Ctrl+Shift+R after editing.
+# Remote helper installation for new shells: ask, auto, never.
+ssh_install: ask
 font:
   hinting: false
   # Optional font selection for separate Unicode ranges:

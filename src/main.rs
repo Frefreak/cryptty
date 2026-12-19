@@ -129,12 +129,13 @@ impl App {
         terminal.cell_pixels =
             (renderer.cell_width as u32, renderer.cell_height as u32);
         let proxy = self.proxy.clone();
-        let pty = pty::Pty::spawn(
+        let pty = pty::Pty::spawn_with_ssh(
             &self.command,
             pty_size(cols, rows, &renderer),
             move || {
                 let _ = proxy.send_event(());
             },
+            self.config.ssh_install,
         )?;
         let proxy = self.proxy.clone();
         let tmux = tmux::Integration::new(pty.tty_name(), move || {
@@ -370,6 +371,7 @@ impl View {
                     self.terminal.focus_reporting,
                 ))?;
                 if !focused {
+                    self.interaction.image_paste = None;
                     self.redraw.cancel_input();
                     self.modifiers = ModifiersState::empty();
                     self.preedit.clear();
@@ -407,6 +409,9 @@ impl View {
             | WindowEvent::MouseWheel { .. }
                 if self.picker.is_some() || self.preview.is_some() => {}
             WindowEvent::MouseInput { state, button, .. } => {
+                if state.is_pressed() {
+                    self.interaction.image_paste = None;
+                }
                 self.mouse_button(button, state)?;
                 self.refresh_pointer();
             }
@@ -455,7 +460,12 @@ impl View {
                 event,
                 is_synthetic: false,
                 ..
-            } => self.key_input(event)?,
+            } => {
+                if event.state.is_pressed() {
+                    self.interaction.image_paste = None;
+                }
+                self.key_input(event)?;
+            }
             _ => (),
         }
         Ok(())
@@ -567,6 +577,7 @@ impl ApplicationHandler<()> for App {
             view.refresh_pointer();
         }
         view.refresh_vim();
+        view.refresh_image_paste();
         if let Some(result) = view.tmux.take_command_output() {
             let result = result.and_then(|text| {
                 cryptty::terminal::command_output::check_size(

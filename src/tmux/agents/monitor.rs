@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 
-use super::super::client::{Control, Server, quote};
+use super::super::client::{ClientServer, Control, Server, quote};
 use super::super::{CLIENT_FORMAT, Client};
 use super::status::Stream;
 use super::{
@@ -367,7 +367,8 @@ impl Watcher {
             #[cfg(not(target_os = "linux"))]
             if !visible
                 && self.session.is_none()
-                && super::super::client::foreground_tmux(&self.tty).is_none()
+                && cryptty_remote::terminal::foreground_tmux(&self.tty)
+                    .is_none()
             {
                 continue;
             }
