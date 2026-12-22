@@ -21,7 +21,11 @@ mod hover;
 
 #[derive(Default)]
 pub(super) struct Interaction {
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<(Option<String>, arboard::Clipboard)>,
+    pub(super) input_seat: Option<String>,
+    pub(super) command_seat: Option<String>,
+    selection_seat: Option<String>,
+    pointers: std::collections::HashMap<String, (f64, f64)>,
     pub(super) image_paste: Option<ImagePaste>,
     pointer: (f64, f64),
     buttons: [bool; 3],
@@ -92,6 +96,35 @@ impl Clicks {
 }
 
 impl Interaction {
+    fn move_pointer(&mut self, point: (f64, f64)) -> bool {
+        if let Some(seat) = &self.input_seat {
+            if let Some(position) = self.pointers.get_mut(seat) {
+                *position = point;
+            } else {
+                self.pointers.insert(seat.clone(), point);
+            }
+        }
+        self.selection_anchor.is_none()
+            || self.selection_seat == self.input_seat
+    }
+
+    fn left_button(&mut self, state: ElementState) -> bool {
+        if self.selection_seat != self.input_seat {
+            if !state.is_pressed() {
+                return false;
+            }
+            // A new press can take over if the previous seat disappeared.
+            self.cancel_pointer();
+            self.selection_seat.clone_from(&self.input_seat);
+        }
+        if let Some(seat) = &self.input_seat
+            && let Some(position) = self.pointers.get(seat)
+        {
+            self.pointer = *position;
+        }
+        true
+    }
+
     fn scroll_lines(
         &mut self,
         delta: MouseScrollDelta,
@@ -169,10 +202,38 @@ impl Interaction {
     }
 
     pub(super) fn clipboard(&mut self) -> Result<&mut arboard::Clipboard> {
-        if self.clipboard.is_none() {
-            self.clipboard = Some(arboard::Clipboard::new()?);
+        self.clipboard_for(self.input_seat.clone())
+    }
+
+    pub(super) fn clipboard_for(
+        &mut self,
+        seat: Option<String>,
+    ) -> Result<&mut arboard::Clipboard> {
+        #[cfg(target_os = "linux")]
+        anyhow::ensure!(
+            seat.as_deref().is_some_and(|name| !name.is_empty()),
+            "Unknown Wayland seat"
+        );
+        self.cached_clipboard(seat)
+    }
+
+    fn cached_clipboard(
+        &mut self,
+        seat: Option<String>,
+    ) -> Result<&mut arboard::Clipboard> {
+        if self
+            .clipboard
+            .as_ref()
+            .is_none_or(|(name, _)| *name != seat)
+        {
+            let clipboard = match &seat {
+                #[cfg(target_os = "linux")]
+                Some(name) => arboard::Clipboard::new_with_wayland_seat(name)?,
+                _ => arboard::Clipboard::new()?,
+            };
+            self.clipboard = Some((seat, clipboard));
         }
-        Ok(self.clipboard.as_mut().unwrap())
+        Ok(&mut self.clipboard.as_mut().unwrap().1)
     }
 }
 
@@ -219,6 +280,9 @@ impl View {
     }
 
     pub(super) fn pointer_left(&mut self) {
+        if let Some(seat) = &self.interaction.input_seat {
+            self.interaction.pointers.remove(seat);
+        }
         self.interaction.pointer_inside = false;
         self.refresh_pointer();
     }
@@ -467,9 +531,10 @@ impl View {
     pub(super) fn apply_effects(&mut self) {
         for effect in std::mem::take(&mut self.terminal.effects) {
             let result = match effect {
+                // OSC 52 has no input seat. Preserve broadcast writes.
                 Effect::Clipboard(text) => self
                     .interaction
-                    .clipboard()
+                    .cached_clipboard(None)
                     .and_then(|clipboard| Ok(clipboard.set_text(text)?)),
                 Effect::Bell => {
                     self.notifications.notify(&self.window, None);
@@ -506,6 +571,9 @@ impl View {
     }
 
     pub(super) fn pointer_moved(&mut self, x: f64, y: f64) -> Result<()> {
+        if !self.interaction.move_pointer((x, y)) {
+            return Ok(());
+        }
         if self.interaction.pointer != (x, y) {
             self.interaction.hover.clear();
         }
@@ -560,6 +628,9 @@ impl View {
             MouseButton::Right => 2,
             _ => return Ok(()),
         };
+        if index == 0 && !self.interaction.left_button(state) {
+            return Ok(());
+        }
         let released = state == ElementState::Released;
         let available = self.terminal.mouse_mode == MouseMode::Off
             || self.modifiers.shift_key();
@@ -728,6 +799,40 @@ pub(crate) fn open_external(uri: &std::ffi::OsStr) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_input_seat_never_opens_the_default_clipboard() {
+        let mut state = Interaction::default();
+        assert!(state.clipboard().is_err());
+        assert!(state.clipboard_for(Some(String::new())).is_err());
+        assert!(state.clipboard.is_none());
+    }
+
+    #[test]
+    fn another_seat_can_start_but_not_finish_a_drag() {
+        let mut state = Interaction::default();
+        let cell = Position { row: 1, col: 2 };
+        let now = Instant::now();
+        state.input_seat = Some("first".into());
+        assert!(state.move_pointer((10.0, 12.0)));
+        state.input_seat = Some("second".into());
+        assert!(state.move_pointer((20.0, 22.0)));
+        state.input_seat = Some("first".into());
+        assert!(state.left_button(ElementState::Pressed));
+        assert_eq!(state.pointer, (10.0, 12.0));
+        assert_eq!(state.clicks.press(now, cell), 1);
+        state.selection_anchor = Some(SelectionAnchor::Character(cell));
+
+        state.input_seat = Some("second".into());
+        assert!(!state.move_pointer((30.0, 32.0)));
+        assert!(!state.left_button(ElementState::Released));
+        assert!(state.selection_anchor.is_some());
+        assert!(state.left_button(ElementState::Pressed));
+        assert_eq!(state.pointer, (30.0, 32.0));
+        assert!(state.selection_anchor.is_none());
+        assert_eq!(state.clicks.press(now, cell), 1);
+    }
 
     #[test]
     #[ignore = "run by scripts/test-ssh with an isolated SSH PTY"]

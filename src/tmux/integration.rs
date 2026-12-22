@@ -137,9 +137,9 @@ impl Integration {
         }
     }
 
-    pub fn request_command_output(&mut self, terminal: &Terminal) {
+    pub fn request_command_output(&mut self, terminal: &Terminal) -> bool {
         if self.command_output.is_some() {
-            return;
+            return false;
         }
         let tty = self.tty.clone();
         let limits = terminal.output_limits;
@@ -160,6 +160,7 @@ impl Integration {
             let _ = send.send(result);
             wake();
         });
+        true
     }
 
     pub fn take_command_output(&mut self) -> Option<anyhow::Result<String>> {

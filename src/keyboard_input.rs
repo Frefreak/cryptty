@@ -246,7 +246,10 @@ impl View {
                     input::Shortcut::ToggleRenderedText => (),
                     input::Shortcut::Paste => self.paste(),
                     input::Shortcut::CopyCommandOutput if !event.repeat => {
-                        self.tmux.request_command_output(&self.terminal);
+                        if self.tmux.request_command_output(&self.terminal) {
+                            self.interaction.command_seat =
+                                self.interaction.input_seat.clone();
+                        }
                     }
                     input::Shortcut::CopyCommandOutput => (),
                     input::Shortcut::NewWindow if !event.repeat => {

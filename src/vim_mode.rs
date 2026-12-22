@@ -12,7 +12,7 @@ use crate::View;
 pub(super) enum Mode {
     Loading {
         screen: Box<Terminal>,
-        keys: Vec<Key>,
+        keys: Vec<(Key, Option<String>)>,
         deadline: Instant,
         kind: Kind,
     },
@@ -28,7 +28,7 @@ pub(super) enum Kind {
 }
 
 impl Mode {
-    fn key(self, key: Key) -> (Self, Action) {
+    fn key(self, key: Key, seat: Option<&str>) -> (Self, Action) {
         let mut mode = match self {
             Self::Marker(session) if session.starts_leap(key) => {
                 return (
@@ -44,7 +44,7 @@ impl Mode {
                     Action::Exit
                 } else {
                     if keys.len() < 64 {
-                        keys.push(key);
+                        keys.push((key, seat.map(str::to_owned)));
                     }
                     Action::Stay
                 }
@@ -284,11 +284,11 @@ impl View {
             (self.terminal.cols(), self.terminal.rows.len()),
             now,
         );
-        for key in keys {
+        for (key, seat) in keys {
             if self.vim.is_none() {
                 break;
             }
-            self.vim_key(key);
+            self.vim_key_on(key, seat);
         }
         self.update_title();
         self.renderer.invalidate();
@@ -314,8 +314,12 @@ impl View {
     }
 
     pub(super) fn vim_key(&mut self, key: Key) {
+        self.vim_key_on(key, self.interaction.input_seat.clone());
+    }
+
+    fn vim_key_on(&mut self, key: Key, seat: Option<String>) {
         let Some(mode) = self.vim.take() else { return };
-        let (mode, action) = mode.key(key);
+        let (mode, action) = mode.key(key, seat.as_deref());
         self.vim = Some(mode);
         match action {
             Action::Exit => self.leave_vim(),
@@ -342,7 +346,7 @@ impl View {
             Action::Copy(text) => {
                 match self
                     .interaction
-                    .clipboard()
+                    .clipboard_for(seat)
                     .and_then(|clipboard| Ok(clipboard.set_text(text)?))
                 {
                     Ok(()) => self.leave_vim(),

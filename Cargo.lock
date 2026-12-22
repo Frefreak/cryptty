@@ -95,8 +95,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "arboard"
 version = "3.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0348a1c054491f4bfe6ab86a7b6ab1e44e45d899005de92f58b3df180b36ddaf"
+source = "git+https://github.com/Frefreak/arboard?rev=be255ff6bfc99f0e22bdf0b6e96baa9b20aadd03#be255ff6bfc99f0e22bdf0b6e96baa9b20aadd03"
 dependencies = [
  "clipboard-win",
  "image",
@@ -572,9 +571,8 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "dpi"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+version = "0.1.1"
+source = "git+https://github.com/Frefreak/winit?rev=a8a2bcf5804382e8563f3e2e19d614fafd9843cb#a8a2bcf5804382e8563f3e2e19d614fafd9843cb"
 dependencies = [
  "serde",
 ]
@@ -3351,8 +3349,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
+source = "git+https://github.com/Frefreak/winit?rev=a8a2bcf5804382e8563f3e2e19d614fafd9843cb#a8a2bcf5804382e8563f3e2e19d614fafd9843cb"
 dependencies = [
  "ahash",
  "android-activity",

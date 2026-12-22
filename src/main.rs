@@ -334,6 +334,15 @@ impl View {
         events: &ActiveEventLoop,
         event: WindowEvent,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::wayland::ActiveEventLoopExtWayland;
+            self.interaction.input_seat =
+                events.wayland_input_seat().map(|(name, modifiers)| {
+                    self.modifiers = modifiers;
+                    name
+                });
+        }
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(_) => self.resize()?,
@@ -579,12 +588,13 @@ impl ApplicationHandler<()> for App {
         view.refresh_vim();
         view.refresh_image_paste();
         if let Some(result) = view.tmux.take_command_output() {
+            let seat = view.interaction.command_seat.take();
             let result = result.and_then(|text| {
                 cryptty::terminal::command_output::check_size(
                     &text,
                     view.terminal.output_limits,
                 )?;
-                view.interaction.clipboard()?.set_text(text)?;
+                view.interaction.clipboard_for(seat)?.set_text(text)?;
                 Ok(())
             });
             let message = match result {

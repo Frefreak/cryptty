@@ -29,6 +29,23 @@ fn press(view: &mut View, key: WindowKey, modifiers: ModifiersState) {
 }
 
 #[test]
+fn queued_keys_retain_their_input_seat() {
+    let mode = Mode::Loading {
+        screen: Box::new(Terminal::new(80, 24)),
+        keys: Vec::new(),
+        deadline: Instant::now(),
+        kind: Kind::Vim,
+    };
+    let (mode, _) = mode.key(Key::Char('v'), Some("first"));
+    let (mode, _) = mode.key(Key::Char('y'), Some("second"));
+    let Mode::Loading { keys, .. } = mode else {
+        panic!()
+    };
+    assert_eq!(keys[0].1.as_deref(), Some("first"));
+    assert_eq!(keys[1].1.as_deref(), Some("second"));
+}
+
+#[test]
 fn marker_to_leap_preserves_panes_and_supports_selection_and_copy() {
     use cryptty::terminal::Position;
     use cryptty::tmux::PaneText;
@@ -53,16 +70,17 @@ fn marker_to_leap_preserves_panes_and_supports_selection_and_copy() {
         ],
         &Default::default(),
     );
-    let (mut mode, action) = Mode::Marker(Box::new(marker)).key(Key::Char('s'));
+    let (mut mode, action) =
+        Mode::Marker(Box::new(marker)).key(Key::Char('s'), None);
     assert!(matches!(action, Action::Stay));
     assert!(matches!(mode, Mode::Active(_)));
     assert!(mode.status().contains("first character"));
     for key in ['b', 'r', 'v', 'e'] {
-        let (next, action) = mode.key(Key::Char(key));
+        let (next, action) = mode.key(Key::Char(key), None);
         assert!(matches!(action, Action::Stay));
         mode = next;
     }
-    let (_, action) = mode.key(Key::Char('y'));
+    let (_, action) = mode.key(Key::Char('y'), None);
     assert!(matches!(action, Action::Copy(text) if text == "brew"));
 }
 
@@ -81,12 +99,12 @@ fn marker_prefix_keeps_s_in_label_input() {
         .find(|t| t.label.ends_with('s'))
         .unwrap();
     let first = target.label.chars().next().unwrap();
-    let (mode, _) = Mode::Marker(Box::new(marker)).key(Key::Char(first));
-    let (mode, action) = mode.key(Key::Char('s'));
+    let (mode, _) = Mode::Marker(Box::new(marker)).key(Key::Char(first), None);
+    let (mode, action) = mode.key(Key::Char('s'), None);
     assert!(matches!(mode, Mode::Marker(_)));
     assert!(matches!(action, Action::Copy(text) if text == target.text));
-    let (mode, _) = mode.key(Key::Backspace);
-    let (mode, _) = mode.key(Key::Char('s'));
+    let (mode, _) = mode.key(Key::Backspace, None);
+    let (mode, _) = mode.key(Key::Char('s'), None);
     assert!(matches!(mode, Mode::Active(_)));
 }
 
@@ -188,10 +206,12 @@ fn frozen_tmux_vim_mode_copies_and_returns_to_live_output() {
     }
     impl ApplicationHandler<()> for Check {
         fn resumed(&mut self, events: &ActiveEventLoop) {
-            let mut clipboard = arboard::Clipboard::new().unwrap();
+            let seat = std::env::var("XDG_SEAT").expect("Set the test seat");
+            let mut clipboard =
+                arboard::Clipboard::new_with_wayland_seat(&seat).unwrap();
             let saved_text = clipboard.get_text().ok();
             let saved_image = Command::new("wl-paste")
-                .args(["--type", "image/png"])
+                .args(["--seat", &seat, "--type", "image/png"])
                 .output()
                 .ok()
                 .filter(|output| output.status.success())
@@ -224,6 +244,7 @@ fn frozen_tmux_vim_mode_copies_and_returns_to_live_output() {
             };
             app.create(events).unwrap();
             let view = app.view.as_mut().unwrap();
+            view.interaction.input_seat = Some(seat.clone());
             view.keyboard = Config::parse(
                 "keyboard: {bindings: [{key: F6, modifiers: [Alt], action: VimMode}]}",
             ).unwrap().keyboard;
@@ -495,7 +516,7 @@ fn frozen_tmux_vim_mode_copies_and_returns_to_live_output() {
             assert!(view.vim.is_none());
             if let Some(image) = saved_image {
                 let mut copy = Command::new("wl-copy")
-                    .args(["--type", "image/png"])
+                    .args(["--seat", &seat, "--type", "image/png"])
                     .stdin(Stdio::piped())
                     .spawn()
                     .unwrap();

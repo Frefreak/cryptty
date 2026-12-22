@@ -34,12 +34,20 @@ memchr = "2"
 nucleo-matcher = "0.3.1"
 regex = "1"
 shell-words = "1"
-arboard = { version = "3.6", default-features = false, features = [
-    "wayland-data-control", "image-data",
-] }
-winit = { version = "0.30", default-features = false, features = [
+
+[dependencies.arboard]
+git = "https://github.com/Frefreak/arboard"
+rev = "be255ff6bfc99f0e22bdf0b6e96baa9b20aadd03"
+default-features = false
+features = ["wayland-data-control", "image-data"]
+
+[dependencies.winit]
+git = "https://github.com/Frefreak/winit"
+rev = "a8a2bcf5804382e8563f3e2e19d614fafd9843cb"
+default-features = false
+features = [
     "rwh_06", "wayland", "wayland-dlopen", "wayland-csd-adwaita", "serde",
-] }
+]
 
 [dependencies.softbuffer]
 git = "https://github.com/rust-windowing/softbuffer"
