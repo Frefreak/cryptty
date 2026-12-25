@@ -67,6 +67,9 @@ impl View {
             return;
         }
         if self.render_options.enabled.is_empty() {
+            self.render_notice(
+                "Previews disabled in rendered_text.enabled".into(),
+            );
             return;
         }
         let screen = self.terminal.visible_snapshot();
@@ -96,19 +99,29 @@ impl View {
                         .map(|tty| preview_connection(tty, &mut pane))
                         .transpose()
                         .map(Option::flatten);
-                    let remote = lookup.unwrap_or_else(|_| {
+                    let mut warning = None;
+                    let remote = lookup.unwrap_or_else(|error| {
+                        warning =
+                            Some(format!("Media lookup failed: {error:#}"));
                         options
                             .enabled
                             .retain(|f| *f == rendered_text::Format::Latex);
                         None
                     });
-                    rendered_text::prepare_with_remote(
+                    let mut preview = rendered_text::prepare_with_remote(
                         screen,
                         pane,
                         &options,
                         &current,
                         remote.as_ref(),
-                    )
+                    )?;
+                    if let Some(message) = warning {
+                        let Some(screen) = &mut preview else {
+                            anyhow::bail!(message);
+                        };
+                        screen.preview_warning = Some(message);
+                    }
+                    Ok(preview)
                 });
             if send.send(result).is_ok() {
                 let _ = proxy.send_event(());
@@ -134,7 +147,10 @@ impl View {
             }
         };
         match result {
-            Ok(Some(screen)) => {
+            Ok(Some(mut screen)) => {
+                if let Some(message) = screen.preview_warning.take() {
+                    self.render_notice(message);
+                }
                 self.preview = Some(Preview::Ready {
                     screen: Box::new(screen),
                     first_g: false,
@@ -143,15 +159,32 @@ impl View {
                 self.renderer.invalidate();
                 self.window.request_redraw();
             }
-            Ok(None) => self.clear_rendered_text(),
+            Ok(None) => {
+                self.clear_rendered_text();
+                let message = if self
+                    .render_options
+                    .enabled
+                    .iter()
+                    .all(|f| *f == rendered_text::Format::Latex)
+                {
+                    "No visible formula. Media disabled in rendered_text.enabled."
+                } else {
+                    "No complete preview found in the visible pane. \
+                     Keep @media(path) on its own line in view."
+                };
+                self.render_notice(message.into());
+            }
             Err(error) => {
                 self.clear_rendered_text();
-                let message = format!("Render failed: {error}");
-                self.renderer.set_notice(Some(&message));
-                self.notice =
-                    Some((message, Instant::now() + Duration::from_secs(3)));
+                self.render_notice(format!("Render failed: {error:#}"));
             }
         }
+    }
+
+    fn render_notice(&mut self, message: String) {
+        self.renderer.set_notice(Some(&message));
+        self.notice = Some((message, Instant::now() + Duration::from_secs(3)));
+        self.window.request_redraw();
     }
 
     pub(super) fn preview_input(&mut self, input: &KeyInput<'_>) -> bool {

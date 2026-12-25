@@ -77,8 +77,11 @@ pub fn prepare_with_remote(
         .iter()
         .any(|f| matches!(f, Format::Image | Format::Video))
     {
+        let mut warning = None;
         screen.document =
-            layout(&pane, &screen, options, current, remote).map(Box::new);
+            layout(&pane, &screen, options, current, remote, &mut warning)
+                .map(Box::new);
+        screen.preview_warning = warning;
     }
     match super::render(&pane, options, style, current) {
         Ok(blocks) => screen.rendered_blocks = blocks,
@@ -86,6 +89,9 @@ pub fn prepare_with_remote(
         Err(_) => (),
     }
     if screen.document.is_none() && screen.rendered_blocks.is_empty() {
+        if let Some(message) = screen.preview_warning {
+            anyhow::bail!(message);
+        }
         return Ok(None);
     }
     screen.preview_pane = Some((pane.origin, pane.terminal.cols()));
@@ -118,21 +124,32 @@ pub(crate) fn reference(line: &str) -> Option<&str> {
     (depth == 0).then_some(path)
 }
 
+pub(super) fn fit(w: f64, h: f64, bounds: (usize, usize)) -> (u32, u32) {
+    let scale = (bounds.0 as f64 / w).min(bounds.1 as f64 / h).min(1.);
+    let pixels = |n: f64| (n * scale).round().max(1.) as u32;
+    (pixels(w), pixels(h))
+}
+
 fn load(
     path: &str,
     cwd: Option<&Path>,
     remote: Option<&cryptty_remote::Connection>,
-    width: usize,
+    bounds: (usize, usize),
+    budget: usize,
     options: &Options,
     current: &impl Fn() -> bool,
 ) -> Result<(Raster, Option<video::Clip>)> {
+    ensure!(budget > 0, "Preview memory limit reached");
     let format = video::format(Path::new(path));
     let kind = if format.is_some() {
         Format::Video
     } else {
         Format::Image
     };
-    ensure!(options.enabled.contains(&kind), "Media disabled");
+    ensure!(
+        options.enabled.contains(&kind),
+        "{kind:?} disabled in rendered_text.enabled"
+    );
     let download = remote.map(|conn| conn.download(path)).transpose()?;
     let path = Path::new(path);
     let path = if let Some(file) = &download {
@@ -148,39 +165,35 @@ fn load(
             .ok_or_else(|| anyhow::anyhow!("No working directory"))?
             .join(path)
     };
-    if let Some(format) = format {
-        let (image, mut clip) = video::poster(path, format, width, current)?;
+    let (image, clip) = if let Some(format) = format {
+        let (image, mut clip) = video::poster(path, format, bounds, current)?;
         clip.download = download;
-        return Ok((image, Some(clip)));
-    }
-    Ok((load_image(&path, width)?, None))
+        (image, Some(clip))
+    } else {
+        (load_image(&path, bounds)?, None)
+    };
+    ensure!(image.rgba.len() <= budget, "Preview memory limit reached");
+    Ok((image, clip))
 }
 
-fn load_image(path: &Path, width: usize) -> Result<Raster> {
+fn load_image(path: &Path, bounds: (usize, usize)) -> Result<Raster> {
     let file = File::options()
         .read(true)
         .custom_flags(nix::libc::O_NONBLOCK)
         .open(path)?;
     let meta = file.metadata()?;
-    ensure!(
-        meta.is_file() && meta.len() <= MAX_BYTES as u64,
-        "Invalid image file"
-    );
+    ensure!(meta.is_file(), "Expected a regular image file");
+    ensure!(meta.len() <= MAX_BYTES as u64, "Image file exceeds 64 MiB");
     let mut bytes = Vec::new();
     file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     let image = decode_file(&bytes, image::guess_format(&bytes)?)?;
-    if image.width as usize <= width {
+    let (width, height) = fit(image.width.into(), image.height.into(), bounds);
+    if (width, height) == (image.width, image.height) {
         return Ok(image);
     }
-    let height = (image.height as usize * width / image.width as usize).max(1);
     let pixels =
         RgbaImage::from_raw(image.width, image.height, image.rgba).unwrap();
-    let resized = imageops::resize(
-        &pixels,
-        width as u32,
-        height as u32,
-        imageops::Triangle,
-    );
+    let resized = imageops::resize(&pixels, width, height, imageops::Triangle);
     Ok(Raster {
         width: resized.width(),
         height: resized.height(),
@@ -194,6 +207,7 @@ fn layout(
     options: &Options,
     current: &impl Fn() -> bool,
     remote: Option<&cryptty_remote::Connection>,
+    warning: &mut Option<String>,
 ) -> Option<Layout> {
     let cell = screen.cell_pixels;
     let (cw, ch) = (cell.0 as usize, cell.1 as usize);
@@ -225,19 +239,25 @@ fn layout(
         if row.wrapped.is_some() && end + 1 < rows.len() {
             continue;
         }
-        if let Some(path) = reference(&line)
-            && !path.contains('\0')
-            && budget > 0
-            && let Ok((image, clip)) = load(
-                path,
-                terminal.working_directory.as_deref(),
-                remote,
-                width,
-                options,
-                current,
-            )
-            && image.rgba.len() <= budget
-        {
+        let media = reference(&line)
+            .filter(|path| !path.contains('\0'))
+            .and_then(|path| {
+                load(
+                    path,
+                    terminal.working_directory.as_deref(),
+                    remote,
+                    (width, height),
+                    budget,
+                    options,
+                    current,
+                )
+                .inspect_err(|error| {
+                    warning
+                        .get_or_insert_with(|| format!("{error:#} ({path})"));
+                })
+                .ok()
+            });
+        if let Some((image, clip)) = media {
             budget -= image.rgba.len();
             let h = image.height as usize;
             let slot = h.max(ch);
@@ -334,8 +354,38 @@ mod tests {
             assert_eq!(reference(line), None, "{line}");
         }
         let mut screen = Terminal::new(60, 3);
-        screen.feed(b"ordinary text\r\n![](/missing/file.png)");
+        screen.feed(b"ordinary text");
         assert!(preview(&screen).is_none());
+    }
+
+    #[test]
+    fn media_errors_survive_with_or_without_a_valid_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut screen = Terminal::new(40, 4);
+        screen.working_directory = Some(dir.path().into());
+        screen.feed(b"@media(missing.png)");
+        let pane = PaneText {
+            origin: Position { row: 0, col: 0 },
+            terminal: screen.visible_snapshot(),
+        };
+        let error = prepare(
+            screen.visible_snapshot(),
+            pane,
+            &Options::default(),
+            &|| true,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(error.contains("missing.png"));
+        assert!(error.contains("No such file"));
+        image::RgbaImage::new(10, 10)
+            .save(dir.path().join("ok.png"))
+            .unwrap();
+        screen.feed(b"\r\n@media(ok.png)");
+        let frozen = preview(&screen).unwrap();
+        assert_eq!(frozen.preview_warning.as_deref(), Some(error.as_str()));
+        assert_eq!(frozen.document.unwrap().pictures[0].image.width, 10);
     }
 
     #[test]
@@ -365,10 +415,10 @@ mod tests {
         let mut frozen = preview(&screen).unwrap();
         let layout = frozen.document.as_ref().unwrap();
         assert_eq!(layout.pictures.len(), 2);
-        assert_eq!(layout.pictures[0].image.width, 80);
-        assert_eq!(layout.pictures[1].top, 200);
-        assert_eq!(layout.limit, 416 - 128);
-        assert_eq!(layout.rows[4], Some(400));
+        assert_eq!(layout.pictures[0].image.width, 51);
+        assert_eq!(layout.pictures[1].top, 128);
+        assert_eq!(layout.limit, 256 + 16 - 128);
+        assert_eq!(layout.rows[4], Some(256));
         assert!(frozen.scroll_preview(7));
         assert!(frozen.scroll_preview(isize::MAX));
         assert!(!frozen.scroll_preview(1));

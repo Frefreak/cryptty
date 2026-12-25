@@ -435,6 +435,7 @@ pub enum Effect {
 }
 
 pub struct Terminal {
+    pub preview_warning: Option<String>,
     pub(crate) preview_pane: Option<(Position, usize)>,
     pub(crate) document: Option<Box<crate::rendered_text::Layout>>,
     pub rendered_blocks: Vec<crate::rendered_text::Block>,
@@ -517,6 +518,7 @@ impl Terminal {
         Self {
             graphics: Default::default(),
             image_stream: Default::default(),
+            preview_warning: None,
             preview_pane: None,
             document: None,
             rendered_blocks: Vec::new(),

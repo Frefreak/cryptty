@@ -39,7 +39,7 @@ pub(crate) struct Clip {
 pub(super) fn poster(
     path: PathBuf,
     format: &'static CStr,
-    width: usize,
+    bounds: (usize, usize),
     current: &impl Fn() -> bool,
 ) -> Result<(Raster, Clip)> {
     let mut player = Player::open(&path, format)?;
@@ -51,9 +51,8 @@ pub(super) fn poster(
         duration.is_finite() && duration > 0. && w > 0. && h > 0.,
         "Expected a finite video"
     );
-    let scale = (width.min(1920) as f64 / w).min(1920. / h).min(1.);
-    let size = ((w * scale).round() as u32, (h * scale).round() as u32);
-    ensure!(size.0 > 0 && size.1 > 0, "Empty video");
+    let size =
+        super::document::fit(w, h, (bounds.0.min(1920), bounds.1.min(1920)));
     let frame = player.frame(size.0, size.1)?;
     Ok((
         frame,
@@ -320,8 +319,8 @@ mod tests {
                 .success()
         );
         let (first, clip) =
-            poster(path.clone(), c"mov", 160, &|| true).unwrap();
-        assert_eq!((first.width, first.height), (160, 90));
+            poster(path.clone(), c"mov", (160, 80), &|| true).unwrap();
+        assert_eq!((first.width, first.height), (142, 80));
         assert!(first.rgba.chunks_exact(4).any(|p| p[0] > 120));
         assert!((clip.duration - 3.).abs() < 0.05);
         let mut source = Terminal::new(20, 5);
@@ -341,6 +340,8 @@ mod tests {
         .unwrap();
         let doc = view.document.as_ref().unwrap();
         assert_eq!(doc.pictures.len(), 2);
+        let frame = &doc.pictures[0].image;
+        assert_eq!((frame.width, frame.height), (142, 80));
         assert!(!view.video_input(Some((161, 5)), || {}));
         let (tx, rx) = mpsc::channel();
         let wake = move || {
@@ -369,7 +370,7 @@ mod tests {
         assert!(view.video_input(Some((10, 10)), wake.clone()));
         assert!(view.document.as_ref().unwrap().playback.is_none());
         assert!(view.scroll_preview(20));
-        assert!(view.video_input(Some((80, 69)), wake.clone()));
+        assert!(view.video_input(Some((71, 54)), wake.clone()));
         wait(&mut view, 0, 0.45);
         assert!((progress(&view, 0) - 0.5).abs() < 0.05);
         assert_ne!(
@@ -379,7 +380,7 @@ mod tests {
         assert!(view.video_input(None, wake.clone()));
         wait(&mut view, 0, 0.56);
         // Keep the selected clip even when more of the other one shows.
-        assert!(view.scroll_preview(60));
+        assert!(view.scroll_preview(50));
         assert!(view.video_input(None, wake.clone()));
         assert!(view.document.as_ref().unwrap().playback.is_none());
         assert!(view.video_input(None, wake.clone()));

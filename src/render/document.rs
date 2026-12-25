@@ -375,7 +375,7 @@ mod tests {
         .unwrap()
         .unwrap();
         let view = renderer.viewport(&frozen).unwrap();
-        assert_eq!(view.layout.limit, 9 * h);
+        assert_eq!(view.layout.limit, 3 * h);
         let mut tiles = crate::render::images::tiles(
             &frozen,
             &frozen.rows[5],
