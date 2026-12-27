@@ -9,7 +9,7 @@ use image::{RgbaImage, imageops};
 
 use super::{Format, Options, Style, video};
 use crate::graphics::{MAX_BYTES, Raster, decode_file};
-use crate::terminal::{Content, Terminal};
+use crate::terminal::{Content, Row, Terminal};
 use crate::tmux::PaneText;
 
 pub(crate) struct Picture {
@@ -201,6 +201,14 @@ fn load_image(path: &Path, bounds: (usize, usize)) -> Result<Raster> {
     })
 }
 
+fn blank_row(row: &Row) -> bool {
+    row.iter().all(|cell| {
+        !cell.style().hidden
+            && matches!(&cell.content, Content::Text { text }
+                if text.chars().all(|c| c == ' '))
+    })
+}
+
 fn layout(
     pane: &PaneText,
     screen: &Terminal,
@@ -236,7 +244,15 @@ fn layout(
                 }
             }
         }
-        if row.wrapped.is_some() && end + 1 < rows.len() {
+        // Full-screen apps can leave tmux wrap flags across blank rows.
+        // Keep those separators in the layout, even between joined lines.
+        if row.wrapped.is_some()
+            && !blank_row(row)
+            && terminal
+                .rows
+                .get(end + 1)
+                .is_some_and(|next| !blank_row(next))
+        {
             continue;
         }
         let media = reference(&line)
@@ -400,6 +416,38 @@ mod tests {
         screen.feed(b"\x1b[2J");
         assert_ne!(screen.rows, frozen.rows);
         assert_eq!(frozen.rendered_blocks[0].origin.col, 6);
+    }
+
+    #[test]
+    fn blank_rows_separate_media_even_when_tmux_joins_them() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["dark.png", "light.png"] {
+            image::RgbaImage::new(20, 160)
+                .save(dir.path().join(name))
+                .unwrap();
+        }
+        let mut screen = Terminal::new(24, 7);
+        screen.working_directory = Some(dir.path().into());
+        for line in [
+            " @media(dark.png)",
+            "",
+            "Light theme",
+            "",
+            " @media(light.png)",
+            "",
+            "Footer",
+        ] {
+            screen.feed(format!("{line:24}").as_bytes());
+        }
+        let mut frozen = preview(&screen).unwrap();
+        assert!(frozen.scroll_preview(isize::MAX));
+        let layout = frozen.document.unwrap();
+        assert_eq!(layout.pictures.len(), 2);
+        assert_eq!(layout.rows[0], None);
+        assert_eq!(layout.rows[2], Some(128));
+        assert_eq!(layout.rows[4], None);
+        assert_eq!(layout.rows[6], Some(288));
+        assert_eq!(layout.offset, 304 - layout.height);
     }
 
     #[test]
