@@ -71,6 +71,7 @@ pub struct Gpu {
     painter: Painter,
     failure: Arc<Mutex<Option<String>>>,
     needs_configure: bool,
+    max_dimension: u32,
     opaque_alpha: wgpu::CompositeAlphaMode,
     transparent_alpha: Option<wgpu::CompositeAlphaMode>,
 }
@@ -81,13 +82,28 @@ impl Gpu {
         selected: Option<usize>,
         color_format: crate::config::OpenGlColorFormat,
     ) -> Result<Self> {
-        pollster::block_on(Self::initialize(window, selected, color_format))
+        Self::with_settings(
+            window,
+            selected,
+            crate::config::Window {
+                opengl_color_format: color_format,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn with_settings(
+        window: Arc<Window>,
+        selected: Option<usize>,
+        settings: crate::config::Window,
+    ) -> Result<Self> {
+        pollster::block_on(Self::initialize(window, selected, settings))
     }
 
     async fn initialize(
         window: Arc<Window>,
         selected: Option<usize>,
-        color_format: crate::config::OpenGlColorFormat,
+        settings: crate::config::Window,
     ) -> Result<Self> {
         // Integrated Vulkan outranks every GL candidate. Defer GL discovery
         // until it can affect selection, keeping explicit indices unchanged.
@@ -96,20 +112,20 @@ impl Gpu {
             && let Ok(gpu) = Self::initialize_candidates(
                 window.clone(),
                 selected,
-                color_format,
+                settings,
                 true,
             )
             .await
         {
             return Ok(gpu);
         }
-        Self::initialize_candidates(window, selected, color_format, false).await
+        Self::initialize_candidates(window, selected, settings, false).await
     }
 
     async fn initialize_candidates(
         window: Arc<Window>,
         selected: Option<usize>,
-        color_format: crate::config::OpenGlColorFormat,
+        settings: crate::config::Window,
         integrated_vulkan: bool,
     ) -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -218,13 +234,25 @@ impl Gpu {
                 wgpu::PresentMode::AutoVsync
             };
             config.desired_maximum_frame_latency = 2;
+            let opaque_alpha = config.alpha_mode;
+            let transparent_alpha =
+                transparent_alpha(&capabilities.alpha_modes, info.backend);
+            let opacity = if settings.opacity.transparent()
+                && let Some(alpha) = transparent_alpha
+            {
+                config.alpha_mode = alpha;
+                settings.opacity
+            } else {
+                Default::default()
+            };
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             surface.configure(&device, &config);
             let painter = Painter::new(
                 &device,
                 config.format,
                 info.backend,
-                color_format,
+                settings.opengl_color_format,
+                opacity,
             );
             if let Some(error) = scope.pop().await {
                 errors.push(format!("adapter {index}: {error}"));
@@ -243,9 +271,9 @@ impl Gpu {
                 "Cryptty: {label}: {} ({:?}, {:?})",
                 info.name, info.backend, config.present_mode
             );
-            let opaque_alpha = config.alpha_mode;
             return Ok(Self {
                 surface,
+                max_dimension: device.limits().max_texture_dimension_2d,
                 device,
                 queue,
                 config,
@@ -253,10 +281,7 @@ impl Gpu {
                 failure,
                 needs_configure: false,
                 opaque_alpha,
-                transparent_alpha: transparent_alpha(
-                    &capabilities.alpha_modes,
-                    info.backend,
-                ),
+                transparent_alpha,
             });
         }
         bail!("No usable GPU found. {}", errors.join("; "))
@@ -303,9 +328,7 @@ impl Gpu {
         if size.width == 0 || size.height == 0 {
             return Ok(());
         }
-        if size.width > self.device.limits().max_texture_dimension_2d
-            || size.height > self.device.limits().max_texture_dimension_2d
-        {
+        if size.width.max(size.height) > self.max_dimension {
             bail!("Window exceeds GPU texture limits");
         }
         if self.needs_configure

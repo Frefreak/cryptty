@@ -8,8 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::ImageEncoder;
-use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 
 use super::{DIACRITICS, MAX_BYTES, Raster};
 
@@ -131,6 +129,7 @@ pub fn run(paths: &[OsString]) -> Result<()> {
             .read_to_end(&mut bytes)?;
         let format = image::guess_format(&bytes)?;
         let image = super::decode_file(&bytes, format)?;
+        drop(bytes);
         let seed = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let id = ((seed as u32 ^ std::process::id() ^ index as u32) & 0xffffff)
             .max(1);
@@ -204,6 +203,42 @@ pub fn emit(
     emit_depth(out, image, id, cols, rows, usize::from(tmux))
 }
 
+// Observe the output size between writes without interrupting the encoder.
+#[derive(Default)]
+struct PngBuffer(std::cell::RefCell<Vec<u8>>);
+
+impl Write for &PngBuffer {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn smaller_png(image: &Raster) -> io::Result<Option<Vec<u8>>> {
+    let png = PngBuffer::default();
+    let mut encoder = png::Encoder::new(&png, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.set_filter(png::Filter::Adaptive);
+    let mut writer = encoder.write_header()?;
+    let size = image.rgba.len().clamp(1024, 128 * 1024);
+    let mut stream = writer.stream_writer_with_size(size)?;
+    for part in image.rgba.chunks(size) {
+        stream.write_all(part)?;
+        if png.0.borrow().len() >= image.rgba.len() {
+            return Ok(None);
+        }
+    }
+    stream.finish()?;
+    writer.finish()?;
+    let bytes = png.0.into_inner();
+    Ok((bytes.len() < image.rgba.len()).then_some(bytes))
+}
+
 fn emit_depth(
     out: &mut impl Write,
     image: &Raster,
@@ -212,43 +247,43 @@ fn emit_depth(
     rows: u32,
     depth: usize,
 ) -> io::Result<()> {
-    let mut png = Vec::new();
-    PngEncoder::new_with_quality(
-        &mut png,
-        CompressionType::Fast,
-        FilterType::Adaptive,
-    )
-    .write_image(
-        &image.rgba,
-        image.width,
-        image.height,
-        image::ExtendedColorType::Rgba8,
-    )
-    .map_err(io::Error::other)?;
-    let (format, payload) = if png.len() < image.rgba.len() {
-        (100, png.as_slice())
-    } else {
-        (32, image.rgba.as_slice())
+    let pixels = u64::from(image.width) * u64::from(image.height);
+    if pixels == 0 || pixels.checked_mul(4) != Some(image.rgba.len() as u64) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Inconsistent RGBA dimensions",
+        ));
+    }
+    let png = smaller_png(image)?;
+    let (format, payload) = match png.as_deref() {
+        Some(bytes) => (100, bytes),
+        None => (32, image.rgba.as_slice()),
     };
-    let data = STANDARD.encode(payload);
-    let mut chunks = data.as_bytes().chunks(4096).peekable();
-    let mut first = true;
-    while let Some(chunk) = chunks.next() {
-        let more = u8::from(chunks.peek().is_some());
-        let header = if first {
-            format!(
-                "a=T,U=1,q=2,f={format},s={},v={},\
-                 i={id},c={cols},r={rows},m={more}",
+    // Three source bytes form four Base64 bytes. Only the final packet
+    // can have padding.
+    let chunks = payload.chunks(3072);
+    let last = chunks.len().saturating_sub(1);
+    let mut sequence = Vec::with_capacity(4096 + 128);
+    let mut encoded = [0; 4096];
+    for (index, chunk) in chunks.enumerate() {
+        sequence.clear();
+        let more = u8::from(index != last);
+        if index == 0 {
+            write!(
+                sequence,
+                "\x1b_Ga=T,U=1,q=2,f={format},s={},v={},\
+                 i={id},c={cols},r={rows},m={more};",
                 image.width, image.height
-            )
+            )?;
         } else {
-            format!("m={more}")
-        };
-        let mut sequence = format!("\x1b_G{header};").into_bytes();
-        sequence.extend_from_slice(chunk);
+            write!(sequence, "\x1b_Gm={more};")?;
+        }
+        let n = STANDARD
+            .encode_slice(chunk, &mut encoded)
+            .map_err(io::Error::other)?;
+        sequence.extend_from_slice(&encoded[..n]);
         sequence.extend_from_slice(b"\x1b\\");
         super::probe::write_sequence(out, &sequence, depth)?;
-        first = false;
     }
     write!(
         out,

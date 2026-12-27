@@ -19,6 +19,10 @@ pub struct Rasterizer {
 }
 
 impl Rasterizer {
+    pub(super) fn label_font(&self, size: f32) -> Result<Self> {
+        Self::new(size, false, "Menlo", &[], &[], Default::default())
+    }
+
     pub fn rasterize_label(
         &mut self,
         ch: char,

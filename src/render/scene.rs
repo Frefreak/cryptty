@@ -5,17 +5,17 @@ use super::{
     Renderer,
     atlas::Atlas,
     decoration::{cursor_layout, cursor_rects, decorations, vim_frame},
+    markers::Mark,
 };
 use crate::terminal::{Content, CursorShape, FontStyle, Terminal};
 
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Quad {
     rect: [f32; 4],
     uv: [f32; 4],
-    color: [f32; 4],
+    color: [u8; 4],
     kind: u32,
-    padding: [u32; 3],
 }
 
 pub(super) struct Frame {
@@ -28,6 +28,7 @@ pub(super) struct Frame {
 pub(super) struct Cache {
     key: Option<CacheKey>,
     rows: Vec<CachedRow>,
+    highlights: super::Highlights,
     pub spare: Vec<Quad>,
     #[cfg(test)]
     pub rebuilt_rows: usize,
@@ -41,9 +42,7 @@ struct CacheKey {
     baseline: i32,
     colors: u64,
     images: u64,
-    blink: u8,
-    selection: Option<crate::terminal::TextRange>,
-    hovered: Vec<crate::terminal::TextRange>,
+    projected: bool,
 }
 
 struct CachedRow {
@@ -54,6 +53,25 @@ struct CachedRow {
 }
 
 impl Cache {
+    fn scroll(&mut self, terminal: &Terminal, height: usize) {
+        let previous = self.rows.iter().map(|cached| &cached.row);
+        let Some(shift) = self.highlights.scroll(terminal, previous) else {
+            return;
+        };
+        let kept = self.rows.len() - shift;
+        self.rows.rotate_left(shift);
+        for (y, row) in self.rows.iter_mut().enumerate() {
+            let dy = if y < kept {
+                -((height * shift) as f32)
+            } else {
+                (height * kept) as f32
+            };
+            for quad in row.backgrounds.iter_mut().chain(&mut row.text) {
+                quad.rect[1] += dy;
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         self.rows.clear();
     }
@@ -70,13 +88,12 @@ impl Quad {
     }
 }
 
+fn rgba(rgb: u32, alpha: u8) -> [u8; 4] {
+    [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, alpha]
+}
+
 pub(super) fn color(rgb: u32) -> [f32; 4] {
-    [
-        ((rgb >> 16) & 255) as f32 / 255.0,
-        ((rgb >> 8) & 255) as f32 / 255.0,
-        (rgb & 255) as f32 / 255.0,
-        1.0,
-    ]
+    rgba(rgb, 255).map(|c| f32::from(c) / 255.0)
 }
 
 struct Scene<'a> {
@@ -106,11 +123,9 @@ impl Scene<'_> {
         if right <= x || bottom <= y {
             return;
         }
-        let mut rgba = color(rgb);
-        rgba[3] = alpha as f32 / 255.0;
         self.quads.push(Quad {
             rect: [x as f32, y as f32, (right - x) as f32, (bottom - y) as f32],
-            color: rgba,
+            color: rgba(rgb, alpha),
             ..Quad::zeroed()
         });
     }
@@ -156,9 +171,8 @@ impl Scene<'_> {
                 (right - x) as f32,
                 (bottom - y) as f32,
             ],
-            color: color(rgb),
+            color: rgba(rgb, 255),
             kind: if glyph.color { 2 } else { 1 },
-            padding: [0; 3],
         });
         Some(())
     }
@@ -180,9 +194,7 @@ pub(super) fn build(
         baseline: renderer.baseline,
         colors: terminal.color_revision,
         images: terminal.graphics.revision,
-        blink: terminal.text_blink_phase,
-        selection: terminal.selection,
-        hovered: terminal.hovered_link.clone(),
+        projected: terminal.document.is_some(),
     };
     if cache.key.as_ref() != Some(&key) {
         cache.clear();
@@ -198,6 +210,12 @@ pub(super) fn build(
         (size.1 as usize).saturating_sub(renderer.padding.1),
     );
     let (w, h) = (renderer.cell_width, renderer.cell_height);
+    // Only relocate quads when every row fits without vertical clipping.
+    if cache.rows.len() == terminal.rows.len()
+        && renderer.padding.1 + h * cache.rows.len() <= end.1
+    {
+        cache.scroll(terminal, h);
+    }
     let mut scene = Scene {
         renderer,
         atlas,
@@ -213,6 +231,7 @@ pub(super) fn build(
                 .cloned()
                 .eq(terminal.preview_columns(y))
                 && cached.row == *row
+                && !cache.highlights.changed(terminal, y)
         }) {
             continue;
         }
@@ -227,12 +246,18 @@ pub(super) fn build(
             .map(|cached| std::mem::take(&mut cached.backgrounds))
             .unwrap_or_default();
         scene.quads.clear();
-        for x in 0..row.len() {
-            if let Some(bg) = super::cell_background(terminal, x, y) {
-                let (left, top) = scene.renderer.cell_origin(x, y);
-                scene.solid(left, top, w, h, bg);
+        let visible = terminal.paint_columns(y);
+        super::backgrounds(terminal, y, 0..visible, |x, len, bg| {
+            let (left, top) = scene.renderer.cell_origin(x, y);
+            if terminal.document.is_some() {
+                // Adjacent cells can be on opposite sides of the pane.
+                for col in 0..len {
+                    scene.solid(left + col * w, top, w, h, bg);
+                }
+            } else {
+                scene.solid(left, top, w * len, h, bg);
             }
-        }
+        });
         let backgrounds = std::mem::take(&mut scene.quads);
         scene.quads = cache
             .rows
@@ -240,14 +265,14 @@ pub(super) fn build(
             .map(|cached| std::mem::take(&mut cached.text))
             .unwrap_or_default();
         scene.quads.clear();
-        for (x, cell) in row.iter().enumerate() {
+        for (x, cell) in row.iter().take(visible).enumerate() {
             if preview.iter().any(|span| span.contains(&x)) {
                 continue;
             }
             let Content::Text { text } = &cell.content else {
                 continue;
             };
-            let style = terminal.cell_style(x, y);
+            let style = terminal.style_at(cell, x, y);
             if !terminal.text_visible(style) {
                 continue;
             }
@@ -288,6 +313,7 @@ pub(super) fn build(
             });
         }
     }
+    cache.highlights.update(terminal);
     scene.quads = std::mem::take(&mut cache.spare);
     scene.quads.clear();
     let viewport = scene.renderer.viewport(terminal);
@@ -374,12 +400,38 @@ pub(super) fn build(
             scene.solid(x, y, w, h, terminal.theme().palette[5]);
         }
     }
-    for rect in scene
+    for mark in scene
         .renderer
-        .marker_rects((size.0 as usize, size.1 as usize))
+        .marker_shapes((size.0 as usize, size.1 as usize))
+        .iter()
     {
-        let [x, y, w, h] = rect.bounds;
-        scene.solid_alpha(x, y, w, h, rect.color, rect.alpha);
+        match mark {
+            Mark::Solid(rect) => {
+                let [x, y, w, h] = rect.bounds;
+                scene.solid_alpha(x, y, w, h, rect.color, rect.alpha);
+            }
+            Mark::Letter {
+                ch,
+                image,
+                origin: (x, y),
+                color,
+            } => {
+                let p = image.placement;
+                let w = i64::from(p.width).min(end.0 as i64 - *x);
+                let h = i64::from(p.height).min(end.1 as i64 - *y);
+                if w <= 0 || h <= 0 {
+                    continue;
+                }
+                let glyph = scene.atlas.label(scene.queue, *ch, image)?;
+                let [u, v] = glyph.origin;
+                scene.quads.push(Quad {
+                    rect: [*x as f32, *y as f32, w as f32, h as f32],
+                    uv: [u as f32, v as f32, w as f32, h as f32],
+                    color: rgba(*color, 255),
+                    kind: 1,
+                });
+            }
+        }
     }
     if let Some(panel) = scene.renderer.overlay_panel(terminal) {
         for rect in &panel.rects {

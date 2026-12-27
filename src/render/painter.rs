@@ -3,14 +3,16 @@ use anyhow::{Context, Result};
 use super::{Renderer, atlas::Atlas, linear, scene};
 use crate::terminal::Terminal;
 
-fn changed_quads<T: PartialEq>(
+fn changed_quads<T: bytemuck::Pod>(
     old: &[T],
     new: &[T],
 ) -> Option<std::ops::Range<usize>> {
-    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    // Compare the exact bytes the GPU will see.
+    let equal = |a: &T, b: &T| bytemuck::bytes_of(a) == bytemuck::bytes_of(b);
+    let start = old.iter().zip(new).take_while(|(a, b)| equal(a, b)).count();
     let mut end = new.len();
     if old.len() == new.len() {
-        while end > start && old[end - 1] == new[end - 1] {
+        while end > start && equal(&old[end - 1], &new[end - 1]) {
             end -= 1;
         }
     }
@@ -39,6 +41,7 @@ pub(super) struct Painter {
     linear_format: wgpu::TextureFormat,
     opacity: crate::config::Opacity,
     viewport: wgpu::Buffer,
+    viewport_size: (u32, u32),
     bindings: wgpu::BindGroup,
     pipelines: Vec<wgpu::RenderPipeline>,
     vertices: wgpu::Buffer,
@@ -54,6 +57,7 @@ impl Painter {
         format: wgpu::TextureFormat,
         backend: wgpu::Backend,
         color_format: crate::config::OpenGlColorFormat,
+        opacity: crate::config::Opacity,
     ) -> Self {
         let atlas = Atlas::new(device);
         let viewport = device.create_buffer(&wgpu::BufferDescriptor {
@@ -106,22 +110,24 @@ impl Painter {
                 },
             ],
         });
-        let pipelines = pipelines(device, &layout, format, false);
         let vertices = vertex_buffer(device, 64);
-        Self {
+        let mut painter = Self {
             atlas,
             linear: None,
             linear_format: linear::format(backend, color_format),
             opacity: Default::default(),
             viewport,
+            viewport_size: (0, 0),
             bindings,
-            pipelines,
+            pipelines: Vec::new(),
             vertices,
             layout,
             images: Default::default(),
             scene: Default::default(),
             uploaded: Vec::new(),
-        }
+        };
+        painter.set_opacity(device, format, opacity);
+        painter
     }
 
     pub fn set_opacity(
@@ -130,7 +136,9 @@ impl Painter {
         format: wgpu::TextureFormat,
         opacity: crate::config::Opacity,
     ) {
-        if self.opacity.transparent() != opacity.transparent() {
+        if self.pipelines.is_empty()
+            || self.opacity.transparent() != opacity.transparent()
+        {
             let target_format = if opacity.transparent() {
                 self.linear = Some(linear::LinearFrame::new(
                     device,
@@ -190,33 +198,28 @@ impl Painter {
             )
         })
         .context("Visible glyphs exceed GPU atlas capacity")?;
-        let mut tiles: Vec<_> = terminal
-            .rows
-            .iter()
-            .enumerate()
-            .flat_map(|(y, row)| {
-                super::images::tiles(
+        let end = (
+            (size.0 as usize).saturating_sub(renderer.padding.0),
+            (size.1 as usize).saturating_sub(renderer.padding.1),
+        );
+        let mut tiles = Vec::new();
+        if !terminal.graphics.images.is_empty()
+            || !terminal.rendered_blocks.is_empty()
+        {
+            for (y, row) in terminal.rows.iter().enumerate() {
+                tiles.extend(super::images::tiles(
                     terminal,
                     row,
                     y,
                     (renderer.cell_width, renderer.cell_height),
                     renderer.cell_origin(0, y),
-                    (
-                        (size.0 as usize).saturating_sub(renderer.padding.0),
-                        (size.1 as usize).saturating_sub(renderer.padding.1),
-                    ),
-                )
-            })
-            .collect();
+                    end,
+                ));
+            }
+        }
         if let Some(view) = renderer.viewport(terminal) {
             tiles.retain_mut(|t| view.project(&mut t.rect, &mut t.uv));
-            tiles.extend(view.pictures(
-                terminal.rendered_blocks.len(),
-                (
-                    (size.0 as usize).saturating_sub(renderer.padding.0),
-                    (size.1 as usize).saturating_sub(renderer.padding.1),
-                ),
-            ));
+            tiles.extend(view.pictures(terminal.rendered_blocks.len(), end));
         }
         tiles.sort_by_key(|tile| (tile.z, tile.id));
         super::images::prepare(
@@ -247,11 +250,14 @@ impl Painter {
             );
         }
         self.scene.spare = std::mem::replace(&mut self.uploaded, quads);
-        queue.write_buffer(
-            &self.viewport,
-            0,
-            bytemuck::cast_slice(&[size.0 as f32, size.1 as f32, 0.0, 0.0]),
-        );
+        if size != self.viewport_size {
+            queue.write_buffer(
+                &self.viewport,
+                0,
+                bytemuck::cast_slice(&[size.0 as f32, size.1 as f32, 0.0, 0.0]),
+            );
+            self.viewport_size = size;
+        }
         let mut encoder = device.create_command_encoder(&Default::default());
         let bg = scene::color(terminal.theme().background);
         let bg = bg.map(|channel| {
@@ -292,7 +298,10 @@ impl Painter {
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             for pipeline in &self.pipelines {
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &self.bindings, &[]);
+                if tiles.is_empty() {
+                    pass.draw(0..4, 0..text_end as u32);
+                    continue;
+                }
                 let behind_background =
                     tiles.partition_point(|t| t.z < -1_073_741_824);
                 let behind_text = tiles.partition_point(|t| t.z < 0);
@@ -314,13 +323,13 @@ impl Painter {
                                 .count();
                         pass.set_bind_group(0, &self.images[&id].bindings, &[]);
                         pass.draw(
-                            0..6,
+                            0..4,
                             (text_end + start) as u32..(text_end + end) as u32,
                         );
                         start = end;
                     }
                     pass.set_bind_group(0, &self.bindings, &[]);
-                    pass.draw(0..6, text.start as u32..text.end as u32);
+                    pass.draw(0..4, text.start as u32..text.end as u32);
                 }
             }
         }
@@ -359,6 +368,9 @@ fn pipelines(
         });
     let entries: &[(&str, wgpu::ColorWrites)] = if transparent {
         &[("transparent", wgpu::ColorWrites::ALL)]
+    } else if cfg!(target_os = "linux") {
+        // Swash uses grayscale masks, so all channels have equal coverage.
+        &[("red", wgpu::ColorWrites::COLOR)]
     } else {
         &[
             ("red", wgpu::ColorWrites::RED),
@@ -375,17 +387,26 @@ fn pipelines(
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some("vertex"),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[(
+                            "linear_color",
+                            u8::from(transparent) as f64,
+                        )],
+                        ..Default::default()
+                    },
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: size_of::<scene::Quad>() as u64,
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: &wgpu::vertex_attr_array![
                             0 => Float32x4, 1 => Float32x4,
-                            2 => Float32x4, 3 => Uint32,
+                            2 => Unorm8x4, 3 => Uint32,
                         ],
                     })],
                 },
-                primitive: Default::default(),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
                 depth_stencil: None,
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {

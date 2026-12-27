@@ -26,12 +26,17 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn append_ascii(&mut self, bytes: &[u8], limits: OutputLimits) {
-        if matches!(self.active, Some(Ok(_))) {
-            self.append(
-                std::str::from_utf8(bytes).expect("printable ASCII"),
-                limits,
-            );
+    pub(super) fn recording(&self) -> bool {
+        matches!(self.active, Some(Ok(_)))
+    }
+
+    pub(super) fn at_line_limit(&self, limits: OutputLimits) -> bool {
+        self.newlines >= limits.max_lines && self.recording()
+    }
+
+    pub(super) fn append_char(&mut self, ch: char, limits: OutputLimits) {
+        if self.recording() {
+            self.append(ch.encode_utf8(&mut [0; 4]), limits);
         }
     }
 
@@ -64,7 +69,7 @@ impl Capture {
     }
 
     pub(super) fn unsupported(&mut self) {
-        if matches!(self.active, Some(Ok(_))) {
+        if self.recording() {
             self.active = Some(Err(anyhow::anyhow!(
                 "Command redrew the screen; complete output unavailable"
             )));

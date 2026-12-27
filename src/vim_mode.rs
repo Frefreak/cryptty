@@ -205,6 +205,8 @@ impl View {
 
     pub(super) fn leave_vim(&mut self) {
         if self.vim.take().is_some() {
+            // A new session may start before the next redraw.
+            self.renderer.set_markers(Vec::new());
             self.preedit.clear();
             self.window.set_ime_allowed(true);
             self.interaction.reset_buttons();

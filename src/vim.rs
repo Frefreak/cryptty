@@ -54,6 +54,7 @@ pub enum Action {
 pub struct Session {
     base: Terminal,
     pub screen: Terminal,
+    overlaid: Vec<bool>,
     panes: Vec<Pane>,
     cursor: Location,
     selection: Option<Selection>,
@@ -94,6 +95,7 @@ impl Session {
         });
         let cursor = Location { pane, position };
         let mut session = Self {
+            overlaid: vec![false; base.rows.len()],
             base,
             screen,
             panes,
@@ -324,7 +326,11 @@ impl Session {
     }
 
     fn render(&mut self) {
-        self.screen.rows = self.base.rows.clone();
+        for (y, changed) in self.overlaid.iter_mut().enumerate() {
+            if std::mem::take(changed) {
+                self.screen.rows[y].clone_from(&self.base.rows[y]);
+            }
+        }
         self.screen.vim_mode = true;
         self.screen.selection = None;
         self.screen.hovered_link.clear();
@@ -357,6 +363,7 @@ impl Session {
                         let mut style =
                             self.base.rows[position.row][position.col].style();
                         style.inverse = !style.inverse;
+                        self.overlaid[position.row] = true;
                         self.screen.overlay(position, None, style);
                     }
                 }
@@ -376,6 +383,7 @@ impl Session {
                 };
                 style.bold = true;
                 style.inverse = false;
+                self.overlaid[position.row] = true;
                 self.screen.overlay(position, label, style);
             }
         }

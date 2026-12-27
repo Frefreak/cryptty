@@ -47,7 +47,11 @@ impl Stream {
                         b']' => State::String { osc: true },
                         b'P' | b'X' | b'^' => State::String { osc: false },
                         0x1b => State::Escape,
-                        _ => State::Ground,
+                        _ => {
+                            // Batch the escape introducer with its payload.
+                            self.state = State::Ground;
+                            continue;
+                        }
                     };
                     emit(Event::Text(&bytes[..1]));
                 }

@@ -1,10 +1,11 @@
 //! Pixel-based marker badges shared by the software and GPU renderers.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use swash::scale::image::{Content, Image};
 
 use super::{Renderer, font};
-use crate::marker::Target;
+use crate::marker::{Segment, Target};
 
 const ER_INK: u32 = 0x232323;
 const ER_GRAY_60: u32 = 0x7b7b7b;
@@ -18,14 +19,31 @@ pub(super) struct Rect {
     pub alpha: u8,
 }
 
+pub(super) enum Mark {
+    Solid(Rect),
+    Letter {
+        ch: char,
+        image: Arc<Image>,
+        origin: (i64, i64),
+        color: u32,
+    },
+}
+
+struct Layout {
+    size: (usize, usize),
+    cell: (usize, usize),
+    shapes: Arc<[Mark]>,
+}
+
 #[derive(Default)]
 pub(super) struct Markers {
     targets: Vec<Target>,
     layout_targets: Vec<Target>,
     options: crate::marker::Options,
     font: Option<font::Rasterizer>,
-    glyphs: HashMap<char, Image>,
+    glyphs: HashMap<char, Arc<Image>>,
     lanes: HashMap<String, usize>,
+    layout: Option<Layout>,
 }
 
 impl Markers {
@@ -41,6 +59,7 @@ impl Renderer {
         {
             self.markers.options.label_embolden = options.label_embolden;
             self.markers.glyphs.clear();
+            self.markers.layout = None;
             self.invalidate();
         }
         if self.markers.options.label_opacity != options.label_opacity
@@ -53,6 +72,7 @@ impl Renderer {
             self.markers.options.accent_colors = options.accent_colors.clone();
             self.markers.options.label_opacity = options.label_opacity;
             self.markers.options.indicator_opacity = options.indicator_opacity;
+            self.markers.layout = None;
             self.invalidate();
         }
     }
@@ -63,45 +83,96 @@ impl Renderer {
                 self.markers.lanes.clear();
                 self.markers.layout_targets.clear();
             }
-            for (index, target) in targets.iter().enumerate() {
-                if self.markers.lanes.contains_key(&target.label) {
-                    continue;
+            let mut rows: HashMap<usize, Vec<(usize, &Segment)>> =
+                HashMap::new();
+            for target in &targets {
+                let lane = if let Some(&lane) =
+                    self.markers.lanes.get(&target.label)
+                {
+                    lane
+                } else {
+                    let lane = free_lane(target, &rows);
+                    self.markers.lanes.insert(target.label.clone(), lane);
+                    self.markers.layout_targets.push(target.clone());
+                    lane
+                };
+                for segment in &target.segments {
+                    rows.entry(segment.start.row)
+                        .or_default()
+                        .push((lane, segment));
                 }
-                let lane = (0..)
-                    .find(|lane| {
-                        targets[..index].iter().all(|other| {
-                            self.markers.lanes.get(&other.label) != Some(lane)
-                                || !targets_overlap(target, other)
-                        })
-                    })
-                    .unwrap();
-                self.markers.lanes.insert(target.label.clone(), lane);
-                self.markers.layout_targets.push(target.clone());
             }
             self.markers.targets = targets;
+            self.markers.layout = None;
             self.invalidate();
         }
     }
 
-    pub(super) fn marker_rects(&mut self, size: (usize, usize)) -> Vec<Rect> {
-        if self.markers.targets.is_empty() {
-            return Vec::new();
+    pub(super) fn draw_markers(&mut self, size: (usize, usize)) {
+        let (right, bottom) = self.content_end();
+        for mark in self.marker_shapes(size).iter() {
+            match mark {
+                Mark::Solid(rect) => {
+                    let [x, y, w, h] = rect.bounds;
+                    self.solid_alpha(x, y, w, h, rect.color, rect.alpha);
+                }
+                Mark::Letter {
+                    image,
+                    origin: (x, y),
+                    color,
+                    ..
+                } => {
+                    let width = image.placement.width as usize;
+                    for (dy, row) in image.data.chunks(width.max(1)).enumerate()
+                    {
+                        let py = (y + dy as i64) as usize;
+                        if py >= bottom {
+                            continue;
+                        }
+                        for (dx, &alpha) in row.iter().enumerate() {
+                            let px = (x + dx as i64) as usize;
+                            if px < right && alpha != 0 {
+                                let p = &mut self.pixels[py * self.width + px];
+                                *p = if self.opacity.transparent() {
+                                    self.coverage.blend(*p, *color, alpha)
+                                } else {
+                                    super::blend(*p, *color, alpha)
+                                };
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    pub(super) fn marker_shapes(
+        &mut self,
+        size: (usize, usize),
+    ) -> Arc<[Mark]> {
+        if self.markers.targets.is_empty() {
+            return Arc::default();
+        }
+        let cell = (self.cell_width, self.cell_height);
+        if let Some(layout) = &self.markers.layout
+            && layout.size == size
+            && layout.cell == cell
+        {
+            return layout.shapes.clone();
+        }
+        let shapes: Arc<[Mark]> = self.layout_markers(size).into();
+        self.markers.layout = Some(Layout {
+            size,
+            cell,
+            shapes: shapes.clone(),
+        });
+        shapes
+    }
+
+    fn layout_markers(&mut self, size: (usize, usize)) -> Vec<Mark> {
         if self.markers.font.is_none() {
-            let family = if cfg!(target_os = "macos") {
-                "Menlo"
-            } else {
-                "DejaVu Sans Mono"
-            };
-            self.markers.font = font::Rasterizer::new(
-                (self.cell_height as f32 * 0.48).max(8.0),
-                false,
-                family,
-                &[],
-                &[],
-                Default::default(),
-            )
-            .ok();
+            let size = (self.cell_height as f32 * 0.48).max(8.0);
+            self.markers.font = self.rasterizer.label_font(size).ok();
         }
         let Some(font) = &mut self.markers.font else {
             return Vec::new();
@@ -114,7 +185,8 @@ impl Renderer {
         let padding = (font.cell_height / 5).max(2);
         let height = font.cell_height + padding * 2;
         let mut positions = HashMap::new();
-        let mut occupied = Vec::new();
+        let mut bands = BTreeMap::<usize, Vec<[usize; 4]>>::new();
+        let mut neighbors = Vec::new();
         for target in &self.markers.layout_targets {
             let Some(segment) = target.segments.first() else {
                 continue;
@@ -129,8 +201,16 @@ impl Renderer {
                 self.cell_height,
                 size,
             );
-            let bounds = avoid_collisions(bounds, size, &occupied);
-            occupied.push(bounds);
+            // All badges have the same height, including clipped rows.
+            let y = bounds[1];
+            neighbors.clear();
+            for (_, band) in
+                bands.range(y.saturating_sub(height - 1)..y + height)
+            {
+                neighbors.extend_from_slice(band);
+            }
+            let bounds = avoid_collisions(bounds, size, &neighbors);
+            bands.entry(y).or_default().push(bounds);
             positions.insert(&target.label, bounds);
         }
         let mut rects = Vec::new();
@@ -226,25 +306,30 @@ impl Renderer {
                         self.markers.options.label_embolden,
                     )
                 {
-                    self.markers.glyphs.insert(ch, image);
+                    self.markers.glyphs.insert(ch, Arc::new(label_mask(image)));
                 }
                 if let Some(image) = self.markers.glyphs.get(&ch) {
-                    glyph_rects(
-                        &mut badges,
-                        image,
-                        (
-                            bounds[0] + padding + index * font.cell_width,
-                            bounds[1] + padding,
+                    let p = image.placement;
+                    let left = bounds[0] + padding + index * font.cell_width;
+                    let top = bounds[1] + padding;
+                    badges.push(Mark::Letter {
+                        ch,
+                        image: image.clone(),
+                        origin: (
+                            left as i64 + i64::from(p.left),
+                            top as i64 + i64::from(font.baseline - p.top),
                         ),
-                        font.baseline,
-                        label_ink(color),
-                    );
+                        color: label_ink(color),
+                    });
                 }
             }
         }
-        rects.extend(badges);
-        highlights.extend(rects);
         highlights
+            .into_iter()
+            .chain(rects)
+            .map(Mark::Solid)
+            .chain(badges)
+            .collect()
     }
 }
 
@@ -316,14 +401,23 @@ fn label_ink(background: u32) -> u32 {
     }
 }
 
-fn targets_overlap(a: &Target, b: &Target) -> bool {
-    a.segments.iter().any(|a| {
-        b.segments.iter().any(|b| {
-            a.start.row == b.start.row
-                && a.start.col < b.start.col + b.columns
-                && b.start.col < a.start.col + a.columns
+fn free_lane(
+    target: &Target,
+    rows: &HashMap<usize, Vec<(usize, &Segment)>>,
+) -> usize {
+    (0..)
+        .find(|lane| {
+            target.segments.iter().all(|a| {
+                rows.get(&a.start.row).is_none_or(|segments| {
+                    segments.iter().all(|(used, b)| {
+                        lane != used
+                            || a.start.col >= b.start.col + b.columns
+                            || b.start.col >= a.start.col + a.columns
+                    })
+                })
+            })
         })
-    })
+        .unwrap()
 }
 
 fn place(
@@ -379,62 +473,52 @@ fn rects_overlap(a: [usize; 4], b: [usize; 4]) -> bool {
         && b[1] < a[1] + a[3]
 }
 
-fn stepped(rects: &mut Vec<Rect>, rect: [usize; 4], color: u32, alpha: u8) {
+fn stepped(rects: &mut Vec<Mark>, rect: [usize; 4], color: u32, alpha: u8) {
     let [x, y, w, h] = rect;
-    for row in 0..h {
-        let inset = if row == 0 || row + 1 == h {
-            CLIP_CORNER.min(w / 2)
-        } else {
-            0
-        };
-        rects.push(Rect {
-            bounds: [x + inset, y + row, w - inset * 2, 1],
+    let inset = CLIP_CORNER.min(w / 2);
+    for bounds in [
+        [x + inset, y, w - 2 * inset, 1],
+        [x, y + 1, w, h - 2],
+        [x + inset, y + h - 1, w - 2 * inset, 1],
+    ] {
+        rects.push(Mark::Solid(Rect {
+            bounds,
             color,
             alpha,
-        });
+        }));
     }
 }
 
-fn glyph_alpha(image: &Image, index: usize) -> u8 {
-    match image.content {
-        Content::Mask => image.data[index],
-        _ => *image.data[index * 4..index * 4 + 3].iter().max().unwrap(),
+// Labels use grayscale coverage even on subpixel displays.
+fn label_mask(mut image: Image) -> Image {
+    if image.content != Content::Mask {
+        image.data = image
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0].max(p[1]).max(p[2]))
+            .collect();
+        image.content = Content::Mask;
     }
-}
-
-fn glyph_rects(
-    rects: &mut Vec<Rect>,
-    image: &Image,
-    origin: (usize, usize),
-    baseline: i32,
-    color: u32,
-) {
-    let p = image.placement;
-    for y in 0..p.height as usize {
-        for x in 0..p.width as usize {
-            let index = y * p.width as usize + x;
-            let alpha = glyph_alpha(image, index) as u32;
-            if alpha == 0 {
-                continue;
-            }
-            let left = origin.0 as i64 + p.left as i64 + x as i64;
-            let top =
-                origin.1 as i64 + baseline as i64 - p.top as i64 + y as i64;
-            if left >= 0 && top >= 0 {
-                rects.push(Rect {
-                    bounds: [left as usize, top as usize, 1, 1],
-                    color,
-                    alpha: alpha as u8,
-                });
-            }
-        }
-    }
+    image
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{marker, terminal::Terminal};
+
+    fn solids(renderer: &mut Renderer, size: (usize, usize)) -> Vec<Rect> {
+        renderer
+            .marker_shapes(size)
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Solid(rect) => Some(*rect),
+                Mark::Letter { .. } => None,
+            })
+            .collect()
+    }
 
     #[test]
     fn multiline_bracket_spans_rows_at_the_leftmost_column() {
@@ -568,7 +652,7 @@ mod tests {
         assert_ne!(targets[0].segments[0].start, targets[1].segments[0].start);
         renderer.set_markers(targets.clone());
         let size = (renderer.cell_width * 80, renderer.cell_height * 4);
-        let rects = renderer.marker_rects(size);
+        let rects = solids(&mut renderer, size);
         let colors = [
             renderer.markers.options.label_background.0,
             renderer.markers.options.accent_colors[0].0,
@@ -625,9 +709,9 @@ mod tests {
         let before_filter = blue_badges(&rects);
         renderer.set_markers(vec![targets[1].clone()]);
         assert_eq!(renderer.markers.lanes, lanes);
-        assert_eq!(blue_badges(&renderer.marker_rects(size)), before_filter,);
+        assert_eq!(blue_badges(&solids(&mut renderer, size)), before_filter,);
         renderer.set_markers(targets);
-        let restored = renderer.marker_rects(size);
+        let restored = solids(&mut renderer, size);
         assert_eq!(rects.len(), restored.len());
         for (a, b) in rects.iter().zip(restored) {
             assert_eq!(
@@ -638,7 +722,7 @@ mod tests {
         let mut options = renderer.markers.options.clone();
         options.accent_colors = vec![crate::config::Color(0x183050)];
         renderer.set_marker_options(&options);
-        let recolored = renderer.marker_rects(size);
+        let recolored = solids(&mut renderer, size);
         assert!(recolored.iter().any(|rect| rect.color == 0x183050));
         assert!(!recolored.iter().any(|rect| rect.color == colors[1]));
         renderer.set_markers(Vec::new());

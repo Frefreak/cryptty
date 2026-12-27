@@ -24,7 +24,15 @@ fn gpu_row_cache_matches_fresh_scenes() {
     }
     let size = (1440, 1000);
     let mut cache = scene::Cache::default();
-    for step in 0..10 {
+    for step in 0..15 {
+        let size = if step >= 13 {
+            (
+                size.0,
+                (renderer.cell_height * terminal.rows.len() - 1) as u32,
+            )
+        } else {
+            size
+        };
         match step {
             2 => {
                 terminal.feed(b"x");
@@ -51,6 +59,21 @@ fn gpu_row_cache_matches_fresh_scenes() {
                 cache.clear();
             }
             9 => terminal.resize(80, 20),
+            10 => {
+                terminal.selection = None;
+                terminal.feed(b"\x1b[?5l\x1b[2J\x1b[H");
+                for i in 0..19 {
+                    terminal.feed(
+                        format!("\x1b[31m{i:02}\x1b[0m row\r\n").as_bytes(),
+                    );
+                }
+            }
+            11 | 14 => {
+                terminal.feed(b"scroll\r\n");
+            }
+            12 => {
+                terminal.feed(b"second\r\nthird\r\n\x1b[6;2Hedit\x1b[20;1H");
+            }
             _ => (),
         }
         let frame = scene::build(
@@ -63,13 +86,15 @@ fn gpu_row_cache_matches_fresh_scenes() {
             &mut cache,
         )
         .unwrap();
-        if step == 1 || step == 3 {
-            assert_eq!(cache.rebuilt_rows, 0);
-        } else if step == 2 {
-            assert_eq!(cache.rebuilt_rows, 1);
-        } else {
-            assert_eq!(cache.rebuilt_rows, terminal.rows.len());
-        }
+        let expected = match step {
+            1 | 3 | 7 => 0,
+            2 | 5 => 1,
+            4 | 11 => 2,
+            12 => 4,
+            14 => terminal.rows.len() - 1,
+            _ => terminal.rows.len(),
+        };
+        assert_eq!(cache.rebuilt_rows, expected, "step {step}");
         let fresh = scene::build(
             &mut renderer,
             &mut atlas,
@@ -131,6 +156,7 @@ fn gpu_pixels_match_software_across_resize_and_font_changes() {
         wgpu::TextureFormat::Rgba8Unorm,
         adapter.get_info().backend,
         crate::config::OpenGlColorFormat::default(),
+        Default::default(),
     );
     let mut terminal = Terminal::new(26, 16);
     terminal.feed(
@@ -404,8 +430,13 @@ fn check_transparent_pixels(color_format: crate::config::OpenGlColorFormat) {
     )
     .unwrap();
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut painter =
-        Painter::new(&device, format, adapter.get_info().backend, color_format);
+    let mut painter = Painter::new(
+        &device,
+        format,
+        adapter.get_info().backend,
+        color_format,
+        0.85.try_into().unwrap(),
+    );
     let defaults = crate::config::Font::default();
     let mut renderer = Renderer::with_options(
         19.0,

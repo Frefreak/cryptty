@@ -162,6 +162,10 @@ pub(super) struct CellStyle {
 }
 
 impl CellStyle {
+    pub(super) fn blinks(self) -> bool {
+        self.blink != Blink::None
+    }
+
     pub(super) fn erased(self) -> Self {
         Style {
             fg: self.fg,

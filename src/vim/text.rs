@@ -76,11 +76,14 @@ impl Pane {
 
     pub fn normalize(&self, position: Position) -> Position {
         let row = position.row.min(self.terminal.rows.len() - 1);
-        self.glyphs
-            .iter()
-            .filter(|g| g.position.row == row)
-            .take_while(|g| g.position.col <= position.col)
+        let target = Position {
+            row,
+            col: position.col,
+        };
+        let end = self.glyphs.partition_point(|g| g.position <= target);
+        self.glyphs[..end]
             .last()
+            .filter(|g| g.position.row == row)
             .map_or(Position { row, col: 0 }, |g| g.position)
     }
 

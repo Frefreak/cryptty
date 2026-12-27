@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+};
 
 mod lifecycle;
 mod placeholders;
@@ -34,10 +37,48 @@ pub struct Graphics {
     pub revision: u64,
 }
 
+const ENCODED_LIMIT: usize = MAX_BYTES * 4 / 3 + 4;
+
 struct Transfer {
     control: Control,
-    encoded: Vec<u8>,
-    failed: bool,
+    received: usize,
+    pending: Vec<u8>,
+    decoded: Result<Vec<u8>, &'static str>,
+}
+
+impl Transfer {
+    fn new(control: Control) -> Self {
+        Self {
+            control,
+            received: 0,
+            pending: Vec::new(),
+            decoded: Ok(Vec::new()),
+        }
+    }
+
+    fn append(&mut self, data: &[u8], more: bool) {
+        self.received = self.received.saturating_add(data.len());
+        if self.received > ENCODED_LIMIT {
+            self.decoded = Err("EFBIG:transfer limit exceeded");
+            return;
+        }
+        let Ok(bytes) = &mut self.decoded else { return };
+        self.pending.extend_from_slice(data);
+        // Keep the last quartet until we know whether padding is legal.
+        // The final packet can be empty.
+        let (engine, len) = if more {
+            (
+                &STANDARD_NO_PAD,
+                self.pending.len().saturating_sub(1) / 4 * 4,
+            )
+        } else {
+            (&STANDARD, self.pending.len())
+        };
+        if engine.decode_vec(&self.pending[..len], bytes).is_err() {
+            self.decoded = Err("EINVAL:base64");
+        }
+        self.pending.drain(..len);
+    }
 }
 
 #[derive(Default)]
@@ -124,30 +165,22 @@ impl Graphics {
         };
         let more = control.get(b'm', 0) == 1;
         let continuation = control.0.keys().all(|k| matches!(k, b'm' | b'q'));
-        let transfer = if continuation && self.pending.is_some() {
-            self.pending.take().unwrap()
-        } else {
-            self.pending = None;
-            Transfer {
-                control,
-                encoded: Vec::new(),
-                failed: false,
-            }
-        };
-        let mut transfer = transfer;
-        if transfer.encoded.len() + data.len() > MAX_BYTES * 4 / 3 + 4 {
-            transfer.failed = true;
-        } else if !transfer.failed {
-            transfer.encoded.extend_from_slice(data);
-        }
+        let mut transfer =
+            if continuation && let Some(current) = self.pending.take() {
+                current
+            } else {
+                self.pending = None;
+                Transfer::new(control)
+            };
+        transfer.append(data, more);
         if more {
             self.pending = Some(transfer);
             return (Vec::new(), None);
         }
-        let result = if transfer.failed {
+        let result = if transfer.received > ENCODED_LIMIT {
             Err("EFBIG:transfer limit exceeded")
         } else {
-            self.execute(&transfer.control, &transfer.encoded, screen)
+            self.execute(&transfer.control, transfer.decoded, screen)
         };
         let movement = result.as_ref().ok().copied().flatten();
         (transfer.control.response(result.map(|_| ())), movement)
@@ -156,7 +189,7 @@ impl Graphics {
     fn execute(
         &mut self,
         c: &Control,
-        data: &[u8],
+        data: Result<Vec<u8>, &'static str>,
         screen: Screen,
     ) -> Result<Option<(usize, usize)>, &'static str> {
         match c.get(b'a', b't' as u32) as u8 {
@@ -169,7 +202,7 @@ impl Graphics {
                 if c.get(b't', b'd' as u32) != b'd' as u32 {
                     return Err("ENOTSUP:use direct byte transmission");
                 }
-                let raster = decode(c, data)?;
+                let raster = decode(c, data?)?;
                 if c.get(b'a', 0) == b'q' as u32 {
                     return Ok(None);
                 }
@@ -363,8 +396,7 @@ impl Graphics {
     }
 }
 
-fn decode(c: &Control, encoded: &[u8]) -> Result<Raster, &'static str> {
-    let mut bytes = STANDARD.decode(encoded).map_err(|_| "EINVAL:base64")?;
+fn decode(c: &Control, mut bytes: Vec<u8>) -> Result<Raster, &'static str> {
     match c.get(b'o', 0) {
         0 => (),
         v if v == b'z' as u32 => {
@@ -399,18 +431,21 @@ fn decode(c: &Control, encoded: &[u8]) -> Result<Raster, &'static str> {
     {
         return Err("EINVAL:pixel dimensions");
     }
-    let rgba = if format == 24 {
-        bytes
-            .chunks_exact(3)
-            .flat_map(|p| [p[0], p[1], p[2], 255])
-            .collect()
-    } else {
-        bytes
-    };
+    if format == 24 {
+        // Expand backwards so the source and destination can share storage.
+        let pixels = pixels as usize;
+        bytes.reserve_exact(pixels);
+        bytes.resize(pixels * 4, 0);
+        for i in (0..pixels).rev() {
+            let rgb = [bytes[i * 3], bytes[i * 3 + 1], bytes[i * 3 + 2], 255];
+            bytes[i * 4..i * 4 + 4].copy_from_slice(&rgb);
+        }
+    }
+    bytes.shrink_to_fit();
     Ok(Raster {
         width,
         height,
-        rgba,
+        rgba: bytes,
     })
 }
 
@@ -432,7 +467,7 @@ pub fn decode_file(
             <= MAX_BYTES as u64,
         "Decoded image exceeds 64 MiB"
     );
-    let image = decoded.to_rgba8();
+    let image = decoded.into_rgba8();
     Ok(Raster {
         width: image.width(),
         height: image.height(),

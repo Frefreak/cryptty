@@ -1,29 +1,47 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
+use std::sync::Arc;
 
 use crate::config::FontMapping;
 use crate::terminal::FontStyle;
 use anyhow::{Context, Result};
 use fontdb::{Database, Family, ID, Query, Weight};
+use swash::proxy::CharmapProxy;
 use swash::scale::image::Image;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::{CacheKey, FontRef};
 
 struct Font {
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     offset: u32,
     key: CacheKey,
+    cmap: CharmapProxy,
 }
 
 impl Font {
-    fn load(db: &Database, id: ID) -> Option<Self> {
-        db.with_face_data(id, |bytes, index| {
-            let font = FontRef::from_index(bytes, index as usize)?;
-            Some(Self {
-                bytes: bytes.to_vec(),
-                offset: font.offset,
-                key: font.key,
+    fn load(db: &Database, id: ID, loaded: &HashMap<ID, Self>) -> Option<Self> {
+        // Regular and bold faces can share a large TrueType collection.
+        let file = |id| match &db.face(id)?.source {
+            fontdb::Source::File(path) => Some(path),
+            _ => None,
+        };
+        let shared = file(id).and_then(|path| {
+            loaded.iter().find_map(|(&other, face)| {
+                (file(other) == Some(path)).then(|| face.bytes.clone())
             })
-        })?
+        });
+        let bytes = shared
+            .or_else(|| db.with_face_data(id, |bytes, _| Arc::from(bytes)))?;
+        let font = FontRef::from_index(&bytes, db.face(id)?.index as usize)?;
+        Some(Self {
+            offset: font.offset,
+            key: font.key,
+            cmap: font.charmap().proxy(),
+            bytes,
+        })
+    }
+
+    fn glyph(&self, ch: char) -> swash::GlyphId {
+        self.cmap.materialize(&self.as_ref()).map(ch)
     }
 
     fn as_ref(&self) -> FontRef<'_> {
@@ -36,8 +54,9 @@ impl Font {
 }
 
 pub struct Rasterizer {
-    db: Database,
+    db: Arc<Database>,
     fonts: HashMap<ID, Font>,
+    coverage: HashMap<(ID, u32), u64>,
     faces: [ID; 4],
     mappings: Vec<(FontMapping, [ID; 4])>,
     fallbacks: Vec<[ID; 4]>,
@@ -70,6 +89,38 @@ impl Rasterizer {
     ) -> Result<Self> {
         let mut db = Database::new();
         db.load_system_fonts();
+        Self::with_database(
+            Arc::new(db),
+            size,
+            hinting,
+            family,
+            mappings,
+            fallbacks,
+            embolden,
+        )
+    }
+
+    pub(super) fn label_font(&self, size: f32) -> Result<Self> {
+        Self::with_database(
+            self.db.clone(),
+            size,
+            false,
+            "DejaVu Sans Mono",
+            &[],
+            &[],
+            Default::default(),
+        )
+    }
+
+    fn with_database(
+        db: Arc<Database>,
+        size: f32,
+        hinting: bool,
+        family: &str,
+        mappings: &[FontMapping],
+        fallbacks: &[String],
+        embolden: crate::config::FontEmbolden,
+    ) -> Result<Self> {
         let families = [
             Family::Name(family),
             Family::Name("FantasqueSansM Nerd Font Mono"),
@@ -120,8 +171,9 @@ impl Rasterizer {
                 id.map(|id| styled_faces(&db, id))
             })
             .collect();
-        let font =
-            Font::load(&db, regular).context("Cannot load monospace font")?;
+        let mut fonts = HashMap::new();
+        let font = Font::load(&db, regular, &fonts)
+            .context("Cannot load monospace font")?;
         let face = font.as_ref();
         let metrics = face.metrics(&[]).scale(size);
         let advance = face
@@ -136,16 +188,11 @@ impl Rasterizer {
             .max(1.0) as usize
             + 1;
         let baseline = metrics.ascent.ceil() as i32;
-        let mut fonts = HashMap::new();
         fonts.insert(regular, font);
-        for id in faces.into_iter().skip(1) {
-            if let Some(font) = Font::load(&db, id) {
-                fonts.insert(id, font);
-            }
-        }
         Ok(Self {
             db,
             fonts,
+            coverage: HashMap::new(),
             faces,
             mappings,
             fallbacks,
@@ -162,10 +209,9 @@ impl Rasterizer {
     pub fn rasterize(&mut self, ch: char, style: FontStyle) -> Option<Image> {
         let id = self.face_for(ch, style);
         let size = self.size;
-        if let std::collections::hash_map::Entry::Vacant(entry) =
-            self.fonts.entry(id)
-        {
-            entry.insert(Font::load(&self.db, id)?);
+        if !self.fonts.contains_key(&id) {
+            let font = Font::load(&self.db, id, &self.fonts)?;
+            self.fonts.insert(id, font);
         }
         let image = self.render_at_size(id, ch, size)?;
         if self.faces.contains(&id) {
@@ -182,8 +228,9 @@ impl Rasterizer {
     }
 
     fn render_at_size(&mut self, id: ID, ch: char, size: f32) -> Option<Image> {
-        let font = self.fonts.get(&id)?.as_ref();
-        let glyph = font.charmap().map(ch);
+        let face = self.fonts.get(&id)?;
+        let font = face.as_ref();
+        let glyph = face.glyph(ch);
         let mut scaler = self
             .scale
             .builder(font)
@@ -200,7 +247,7 @@ impl Rasterizer {
         .render(&mut scaler, glyph)
     }
 
-    fn face_for(&self, ch: char, style: FontStyle) -> ID {
+    fn face_for(&mut self, ch: char, style: FontStyle) -> ID {
         let preferred = self.faces[style.index()];
         let mapped = self.mappings.iter().rev().find_map(|(mapping, faces)| {
             mapping.contains(ch).then_some(faces[style.index()])
@@ -210,21 +257,43 @@ impl Rasterizer {
             .chain(std::iter::once(preferred))
             .chain(self.fallbacks.iter().map(|faces| faces[style.index()]))
             .chain(self.db.faces().map(|face| face.id))
-            .find(|&id| self.supports(id, ch))
+            .find(|&id| {
+                if let Some(font) = self.fonts.get(&id) {
+                    return font.glyph(ch) != 0;
+                }
+                // Avoid reopening every earlier font for each new glyph.
+                let page = u32::from(ch) / 64;
+                if self.coverage.len() >= 8192 {
+                    self.coverage.clear();
+                }
+                let bits = match self.coverage.entry((id, page)) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => {
+                        let Some(mask) = coverage(&self.db, id, page) else {
+                            return false;
+                        };
+                        e.insert(mask)
+                    }
+                };
+                *bits & (1 << (u32::from(ch) % 64)) != 0
+            })
             .unwrap_or(preferred)
     }
+}
 
-    fn supports(&self, id: ID, ch: char) -> bool {
-        if let Some(font) = self.fonts.get(&id) {
-            return font.as_ref().charmap().map(ch) != 0;
+// Test a block of 64 neighboring codepoints with one font mapping.
+fn coverage(db: &Database, id: ID, page: u32) -> Option<u64> {
+    db.with_face_data(id, |bytes, index| {
+        let font = FontRef::from_index(bytes, index as usize)?;
+        let cmap = font.charmap();
+        let mut mask = 0;
+        for i in 0..64 {
+            if cmap.map(page * 64 + i) != 0 {
+                mask |= 1 << i;
+            }
         }
-        self.db
-            .with_face_data(id, |bytes, index| {
-                FontRef::from_index(bytes, index as usize)
-                    .is_some_and(|font| font.charmap().map(ch) != 0)
-            })
-            .unwrap_or(false)
-    }
+        Some(mask)
+    })?
 }
 
 fn styled_faces(db: &Database, regular: ID) -> [ID; 4] {
@@ -247,6 +316,32 @@ fn styled_faces(db: &Database, regular: ID) -> [ID; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn faces_in_one_collection_share_bytes_but_keep_their_offsets() {
+        let mut db = Database::new();
+        db.load_system_fonts();
+        let mut files = HashMap::new();
+        for face in db.faces() {
+            let fontdb::Source::File(path) = &face.source else {
+                continue;
+            };
+            let Some(first) = files.insert(path, face.id) else {
+                continue;
+            };
+            let mut loaded = HashMap::new();
+            let one = Font::load(&db, first, &loaded).unwrap();
+            loaded.insert(first, one);
+            let two = Font::load(&db, face.id, &loaded).unwrap();
+            assert!(Arc::ptr_eq(&loaded[&first].bytes, &two.bytes));
+            let expected = db.with_face_data(face.id, |data, index| {
+                FontRef::from_index(data, index as usize).unwrap().offset
+            });
+            assert_eq!(Some(two.offset), expected);
+            return;
+        }
+        eprintln!("Skipping font fixture: no local font collection");
+    }
 
     #[test]
     fn embolden_increases_outline_coverage_without_changing_cell_metrics() {
@@ -512,7 +607,7 @@ mod tests {
         let config = crate::config::Config::parse(&format!(
             "font:\n  codepoint_map:\n    - ranges: ['U+0041-U+0043', 'U+0058-U+005A']\n      family: {alternate:?}\n    - ranges: ['U+0042']\n      family: {primary:?}\n"
         )).unwrap();
-        let r = Rasterizer::new(
+        let mut r = Rasterizer::new(
             28.0,
             false,
             &primary,
@@ -537,7 +632,8 @@ mod tests {
             },
         ] {
             for ch in ['A', 'C', 'Y'] {
-                let face = r.db.face(r.face_for(ch, style)).unwrap();
+                let id = r.face_for(ch, style);
+                let face = r.db.face(id).unwrap();
                 assert!(
                     face.families.iter().any(|(name, _)| name == &alternate)
                 );

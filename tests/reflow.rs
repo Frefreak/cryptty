@@ -176,3 +176,27 @@ fn minimum_width_preserves_wide_characters() {
     t.resize(8, 3);
     assert_eq!(row(&t, 0).trim_end(), "中abc");
 }
+
+#[test]
+fn edits_can_leave_a_wrap_boundary_inside_a_wide_glyph() {
+    let mut t = Terminal::new(4, 2);
+    t.feed("abc中\x1b[1;3H日\x1b[2;3H".as_bytes());
+    assert_eq!(t.rows[0].wrapped, Some(3));
+    t.resize(8, 2);
+    assert_eq!(row(&t, 0), "ab日中  ");
+    assert_eq!(t.cursor, (6, 0));
+}
+
+#[test]
+fn wrapping_an_erased_suffix_keeps_its_color_and_hides_old_text() {
+    use cryptty::terminal::Color;
+    let mut t = Terminal::new(8, 3);
+    t.feed(b"abSECRET\x1b[3G\x1b[44m\x1b[K\x1b[0m\r\n");
+    t.resize(4, 4);
+    t.resize(12, 4);
+    assert_eq!(row(&t, 0).trim_end(), "ab");
+    for col in 2..8 {
+        assert_eq!(t.rows[0][col].style().bg, Color::Indexed(4));
+    }
+    assert_eq!(t.rows[0][8].style().bg, Color::Background);
+}

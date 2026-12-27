@@ -27,6 +27,7 @@ unicode-width = "0.2"
 vte = { version = "0.15", default-features = false }
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+png = "0.18"
 flate2 = "1"
 gethostname = "1"
 percent-encoding = "2"

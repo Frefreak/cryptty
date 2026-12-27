@@ -27,52 +27,54 @@ pub(super) fn tiles<'a>(
     }
     let mut previous = None;
     let mut tiles = Vec::new();
-    for (x, c) in row.iter().enumerate() {
-        let placeholder = Placeholder::read(c, previous);
-        previous = placeholder;
-        let Some(p) = placeholder else { continue };
-        let id = u64::from(p.image);
-        let Some(image) = terminal.graphics.images.get(&id) else {
-            continue;
-        };
-        let placement = terminal
-            .graphics
-            .placements
-            .get(&(id, p.placement))
-            .or_else(|| {
-                (p.placement == 0)
-                    .then(|| {
-                        terminal
-                            .graphics
-                            .placements
-                            .range((id, 0)..=(id, u32::MAX))
-                            .next()
-                            .map(|(_, placement)| placement)
-                    })
-                    .flatten()
-            });
-        let Some(placement) = placement else { continue };
-        let geometry =
-            placement.geometry(image, (cell.0 as u32, cell.1 as u32));
-        let (cw, ch) = (cell.0 as f32, cell.1 as f32);
-        let sx = p.col as f32 * cw - placement.offset.0 as f32;
-        let sy = p.row as f32 * ch - placement.offset.1 as f32;
-        let left = (origin.0 + x * cell.0) as f32;
-        let top = origin.1 as f32;
-        if let Some(tile) = clipped_tile(
-            id,
-            placement.z,
-            image,
-            [left - sx, top - sy, geometry.size.0, geometry.size.1],
-            geometry.source,
-            [
-                left,
-                top,
-                (left + cw).min(end.0 as f32),
-                (top + ch).min(end.1 as f32),
-            ],
-        ) {
-            tiles.push(tile);
+    if !terminal.graphics.placements.is_empty() {
+        for (x, c) in row.iter().enumerate() {
+            let placeholder = Placeholder::read(c, previous);
+            previous = placeholder;
+            let Some(p) = placeholder else { continue };
+            let id = u64::from(p.image);
+            let Some(image) = terminal.graphics.images.get(&id) else {
+                continue;
+            };
+            let placement = terminal
+                .graphics
+                .placements
+                .get(&(id, p.placement))
+                .or_else(|| {
+                    (p.placement == 0)
+                        .then(|| {
+                            terminal
+                                .graphics
+                                .placements
+                                .range((id, 0)..=(id, u32::MAX))
+                                .next()
+                                .map(|(_, placement)| placement)
+                        })
+                        .flatten()
+                });
+            let Some(placement) = placement else { continue };
+            let geometry =
+                placement.geometry(image, (cell.0 as u32, cell.1 as u32));
+            let (cw, ch) = (cell.0 as f32, cell.1 as f32);
+            let sx = p.col as f32 * cw - placement.offset.0 as f32;
+            let sy = p.row as f32 * ch - placement.offset.1 as f32;
+            let left = (origin.0 + x * cell.0) as f32;
+            let top = origin.1 as f32;
+            if let Some(tile) = clipped_tile(
+                id,
+                placement.z,
+                image,
+                [left - sx, top - sy, geometry.size.0, geometry.size.1],
+                geometry.source,
+                [
+                    left,
+                    top,
+                    (left + cw).min(end.0 as f32),
+                    (top + ch).min(end.1 as f32),
+                ],
+            ) {
+                tiles.push(tile);
+            }
         }
     }
     let cell_pixels = (cell.0 as u32, cell.1 as u32);
@@ -205,11 +207,14 @@ pub(super) fn prepare(
                     == (cached.source.width, cached.source.height)
             })
     });
+    if tiles.is_empty() {
+        return Ok(());
+    }
+    let limit = device.limits().max_texture_dimension_2d;
     for tile in tiles {
         let image = tile.image;
         anyhow::ensure!(
-            image.width <= device.limits().max_texture_dimension_2d
-                && image.height <= device.limits().max_texture_dimension_2d,
+            image.width <= limit && image.height <= limit,
             "Image exceeds GPU texture dimensions"
         );
         let size = wgpu::Extent3d {

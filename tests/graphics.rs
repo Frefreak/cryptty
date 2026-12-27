@@ -217,3 +217,78 @@ fn replacement_clears_old_placements_after_successful_validation() {
     assert!(t.graphics.placements.contains_key(&(42, 8)));
     assert!(!t.graphics.placements.contains_key(&(42, 9)));
 }
+
+#[test]
+fn base64_packets_can_split_anywhere_but_only_pad_at_the_end() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let pixels: Vec<u8> = (0..28).collect();
+    let encoded = STANDARD.encode(&pixels);
+    let mut t = Terminal::new(10, 2);
+    for split in 0..=encoded.len() {
+        let (a, b) = encoded.split_at(split);
+        let first = format!("\x1b_Ga=t,i=7,f=32,s=7,v=1,m=1;{a}\x1b\\");
+        let last = format!("\x1b_Gm=0;{b}\x1b\\");
+        assert!(t.feed(first.as_bytes()).is_empty());
+        assert_eq!(t.feed(last.as_bytes()), b"\x1b_Gi=7;OK\x1b\\");
+        assert_eq!(t.graphics.images[&7].rgba, pixels);
+    }
+    for prefix in ["AAAAAA==", "A?AA", "xx=", "/x=="] {
+        let first = format!("\x1b_Ga=t,i=7,f=32,s=1,v=1,m=1;{prefix}\x1b\\");
+        assert!(t.feed(first.as_bytes()).is_empty());
+        assert_eq!(
+            t.feed(b"\x1b_Gm=0;AAAA\x1b\\"),
+            b"\x1b_Gi=7;EINVAL:base64\x1b\\"
+        );
+        assert_eq!(t.graphics.images[&7].rgba, pixels);
+    }
+}
+
+#[test]
+fn streamed_images_choose_the_smaller_payload_and_round_trip() {
+    let mut seed = 1u32;
+    for (width, height, noisy_rows, format) in [
+        (512, 512, 256, 100),
+        (512, 512, 512, 32),
+        (319, 113, 113, 32),
+        (319, 113, 56, 100),
+        (4, 4, 0, 32),
+    ] {
+        let mut rgba = vec![0; width * height * 4];
+        for byte in &mut rgba[..noisy_rows * width * 4] {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *byte = (seed >> 24) as u8;
+        }
+        let image = Raster {
+            width: width as u32,
+            height: height as u32,
+            rgba,
+        };
+        let mut bytes = Vec::new();
+        sender::emit(&mut bytes, &image, 7, 10, 8, false).unwrap();
+        let header = format!("\x1b_Ga=T,U=1,q=2,f={format},");
+        assert!(bytes.starts_with(header.as_bytes()), "{width}x{height}");
+        if width == 512 {
+            assert!(bytes.len() > 256 * 1024);
+        }
+        let mut t = Terminal::new(80, 24);
+        for chunk in bytes.chunks(8191) {
+            assert!(t.feed(chunk).is_empty());
+        }
+        assert!(t.graphics.images[&7].rgba == image.rgba);
+    }
+}
+
+#[test]
+fn an_upload_requires_exactly_one_complete_raster() {
+    for (width, count) in [(1, 3), (1, 8), (u32::MAX, 4)] {
+        let image = Raster {
+            width,
+            height: 1,
+            rgba: vec![0; count],
+        };
+        let mut bytes = Vec::new();
+        let err = sender::emit(&mut bytes, &image, 7, 1, 1, false).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(bytes.is_empty());
+    }
+}

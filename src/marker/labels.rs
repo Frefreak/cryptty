@@ -29,25 +29,29 @@ pub(super) fn generate(count: usize) -> Vec<String> {
     if count == 0 {
         return Vec::new();
     }
-    let mut labels: Vec<(Cost, String)> = KEYS
+    // A base-26 index preserves the original order for equal costs.
+    // Allocate strings only for labels that reach the screen.
+    let mut digits = 1;
+    let mut labels: Vec<(Cost, usize)> = KEYS
         .iter()
         .enumerate()
         .filter(|(_, key)| **key != b's')
-        .map(|(key_rank, &key)| {
+        .map(|(key_rank, _)| {
             let cost = Cost {
                 key_rank,
                 ..Cost::default()
             };
-            (cost, char::from(key).to_string())
+            (cost, key_rank)
         })
         .collect();
     // Equal lengths keep immediate copying unambiguous. Each expansion
     // produces fewer than KEYS.len() times the requested target count.
     while labels.len() < count {
+        digits += 1;
         labels = labels
             .into_iter()
             .flat_map(|(cost, prefix)| {
-                let previous = *prefix.as_bytes().last().unwrap();
+                let previous = KEYS[prefix % KEYS.len()];
                 KEYS.iter().enumerate().map(move |(rank, &key)| {
                     let mut cost = cost;
                     if previous == key {
@@ -58,16 +62,26 @@ pub(super) fn generate(count: usize) -> Vec<String> {
                         cost.same_hand_moves += 1;
                     }
                     cost.key_rank += rank;
-                    (cost, format!("{prefix}{}", char::from(key)))
+                    (cost, prefix * KEYS.len() + rank)
                 })
             })
             .collect();
     }
-    labels.sort_by_key(|(cost, _)| *cost);
+    if count < labels.len() {
+        labels.select_nth_unstable(count);
+        labels.truncate(count);
+    }
+    labels.sort_unstable();
     labels
         .into_iter()
-        .take(count)
-        .map(|(_, label)| label)
+        .map(|(_, mut index)| {
+            let mut bytes = vec![0; digits];
+            for b in bytes.iter_mut().rev() {
+                *b = KEYS[index % KEYS.len()];
+                index /= KEYS.len();
+            }
+            String::from_utf8(bytes).expect("ASCII label")
+        })
         .collect()
 }
 

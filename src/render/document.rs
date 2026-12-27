@@ -318,6 +318,27 @@ mod tests {
     use crate::tmux::PaneText;
 
     #[test]
+    fn preview_label_repaints_from_a_clean_background() {
+        let mut renderer = Renderer::new(18.).unwrap();
+        let mut t = Terminal::new(40, 4);
+        t.cursor_visible = false;
+        t.preview_pane = Some((Position { col: 10, row: 0 }, 20));
+        renderer.draw(&t, 640, 200, "");
+        let first = renderer.pixels.clone();
+        for _ in 0..2 {
+            renderer.draw(&t, 640, 200, "");
+            assert!(renderer.pixels == first);
+        }
+        t.preview_pane = None;
+        renderer.draw(&t, 640, 200, "");
+        let cleared = renderer.pixels.clone();
+        assert!(cleared != first);
+        renderer.invalidate();
+        renderer.draw(&t, 640, 200, "");
+        assert!(renderer.pixels == cleared);
+    }
+
+    #[test]
     fn mode_label_respects_text_and_pane_width() {
         let renderer = Renderer::new(18.).unwrap();
         let mut t = Terminal::new(40, 4);

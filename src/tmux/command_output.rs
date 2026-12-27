@@ -156,21 +156,21 @@ fn fish_last_line<'a>(
         let first = parts.next().unwrap_or_default().width();
         parts.fold(first, |col, part| col + (8 - col % 8) + part.width())
     };
-    if marker.is_some()
-        || columns(line) >= width
-        || (!line.is_ascii() && line.ends_with(' '))
+    let length = columns(line);
+    if (marker.is_some()
+        || length >= width
+        || (!line.is_ascii() && line.ends_with(' ')))
+        && let Some(col) = end_column(server, pane, width, rows, row)?
     {
-        if let Some(col) = end_column(server, pane, width, rows, row)? {
-            if columns(line) == col {
-                return Ok((line, false));
-            }
-            if let Some(body) = marker
-                && columns(body) == col
-            {
-                return Ok((body, false));
-            }
-            bail!("Cannot verify the fish output boundary");
+        if length == col {
+            return Ok((line, false));
         }
+        if let Some(body) = marker
+            && columns(body) == col
+        {
+            return Ok((body, false));
+        }
+        bail!("Cannot verify the fish output boundary");
     }
     Ok((line, true))
 }

@@ -21,6 +21,14 @@ struct Line {
     glyphs: Vec<Glyph>,
 }
 
+impl Line {
+    fn glyphs_in(&self, range: &Range<usize>) -> &[Glyph] {
+        let first = self.glyphs.partition_point(|g| g.bytes.end <= range.start);
+        let last = self.glyphs.partition_point(|g| g.bytes.start < range.end);
+        &self.glyphs[first..last]
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Command,
@@ -78,7 +86,7 @@ fn scan(
         for (col, cell) in cells.iter().enumerate().take(end) {
             if let Content::Text { text } = &cell.content {
                 let start = line.text.len();
-                line.text.extend(text.chars());
+                text.append_to(&mut line.text);
                 line.glyphs.push(Glyph {
                     bytes: start..line.text.len(),
                     position: Position {
@@ -102,7 +110,8 @@ fn scan(
                 continue;
             }
             result.extend(collect(&line));
-            line = Line::default();
+            line.text.clear();
+            line.glyphs.clear();
         }
     }
     result.extend(collect(&line));
@@ -169,13 +178,8 @@ fn recognize(
         })
     });
     candidates.extend(styled);
-    candidates.retain(|candidate| {
-        !line.glyphs.iter().any(|glyph| {
-            glyph.style.hidden
-                && glyph.bytes.start < candidate.range.end
-                && glyph.bytes.end > candidate.range.start
-        })
-    });
+    candidates
+        .retain(|c| !line.glyphs_in(&c.range).iter().any(|g| g.style.hidden));
     resolve(candidates, options.overlap_max.get())
         .into_iter()
         .filter_map(|candidate| target(line, candidate.range))
@@ -336,22 +340,25 @@ fn command_from(
         Some(command) => (command.trim_start(), true),
         None => (trimmed, false),
     };
-    let words = shell_words::split(command).ok()?;
-    if !plausible_executable(words.first()?) {
-        return None;
-    }
     let start = offset + suffix.len() - suffix.trim_start().len()
         + trimmed.len()
         - command.len();
     let range = start..start + command.len();
+    let highlighted = highlighted_executable(line, display, range.clone());
+    if matches!(context, CommandContext::AfterPrefix) && !highlighted {
+        return None;
+    }
+    let words = shell_words::split(command).ok()?;
+    if !plausible_executable(words.first()?) {
+        return None;
+    }
     let executable = words[0].split(['|', '<', '>', ';', '&']).next()?;
     let color_eligible = executable.contains('/')
         || executable.len() <= options.command_name_max_length.get()
         || super::commands::predefined_commands().contains(executable)
         || options.known_commands.contains(executable)
         || history.contains(executable);
-    let highlighted =
-        color_eligible && highlighted_executable(line, display, range.clone());
+    let highlighted = color_eligible && highlighted;
     let accepted = match context {
         CommandContext::LineStart => {
             prompted || highlighted || has_command_structure(command, &words)
@@ -405,9 +412,10 @@ fn highlighted_executable(
             })
             .unwrap_or(command.len());
     let mut last_color = None;
-    for glyph in line.glyphs.iter().filter(|glyph| {
-        glyph.bytes.start >= start && glyph.bytes.start < token_end
-    }) {
+    let glyphs = &line.glyphs;
+    let first = glyphs.partition_point(|g| g.bytes.start < start);
+    let end = glyphs.partition_point(|g| g.bytes.start < token_end);
+    for glyph in &glyphs[first..end] {
         let color = display.color(glyph.style.fg);
         if color == display.color(Color::Foreground) {
             return false;
@@ -415,13 +423,10 @@ fn highlighted_executable(
         last_color = Some(color);
     }
     last_color.is_some_and(|color| {
-        line.glyphs
+        glyphs[end..]
             .iter()
-            .find(|glyph| {
-                glyph.bytes.start >= token_end
-                    && glyph.bytes.start < range.end
-                    && !text[glyph.bytes.clone()].trim().is_empty()
-            })
+            .take_while(|g| g.bytes.start < range.end)
+            .find(|g| !text[g.bytes.clone()].trim().is_empty())
             .is_some_and(|glyph| display.color(glyph.style.fg) != color)
     })
 }
@@ -500,11 +505,34 @@ fn resolve(mut candidates: Vec<Candidate>, max: usize) -> Vec<Candidate> {
         (c.range.start, std::cmp::Reverse(c.range.len()), c.kind)
     });
     candidates.dedup_by_key(|c| c.range.start);
-    candidates.sort_by_key(|c| {
-        (c.kind, c.range.start, std::cmp::Reverse(c.range.len()))
-    });
-    let mut chosen: Vec<Candidate> = Vec::new();
+    // Only intersecting candidates can affect each other's priority.
+    let mut chosen = Vec::with_capacity(candidates.len());
+    let mut group = Vec::new();
+    let mut end = 0;
     for candidate in candidates {
+        if candidate.range.start >= end && !group.is_empty() {
+            resolve_group(&mut group, max, &mut chosen);
+        }
+        end = end.max(candidate.range.end);
+        group.push(candidate);
+    }
+    resolve_group(&mut group, max, &mut chosen);
+    chosen
+}
+
+fn resolve_group(
+    group: &mut Vec<Candidate>,
+    max: usize,
+    output: &mut Vec<Candidate>,
+) {
+    if group.len() <= 1 {
+        output.append(group);
+        return;
+    }
+    let start = output.len();
+    group.sort_unstable_by_key(|c| (c.kind, c.range.start));
+    for candidate in group.drain(..) {
+        let chosen = &output[start..];
         if chosen.iter().any(|other| {
             let suppresses_nested = match other.kind {
                 Kind::Command => candidate.kind == Kind::Styled,
@@ -522,31 +550,31 @@ fn resolve(mut candidates: Vec<Candidate>, max: usize) -> Vec<Candidate> {
         }) {
             continue;
         }
-        let mut boundaries = vec![candidate.range.start];
-        boundaries.extend(
+        let mut boundaries = std::iter::once(candidate.range.start).chain(
             chosen
                 .iter()
                 .map(|c| c.range.start)
                 .filter(|&start| candidate.range.contains(&start)),
         );
-        if boundaries.iter().any(|point| {
-            chosen.iter().filter(|c| c.range.contains(point)).count() >= max
-        }) {
+        if chosen.len() >= max
+            && boundaries.any(|point| {
+                chosen
+                    .iter()
+                    .filter(|c| c.range.contains(&point))
+                    .nth(max - 1)
+                    .is_some()
+            })
+        {
             continue;
         }
-        chosen.push(candidate);
+        output.push(candidate);
     }
-    chosen.sort_by_key(|c| (c.range.start, c.kind));
-    chosen
+    output[start..].sort_unstable_by_key(|c| c.range.start);
 }
 
 fn target(line: &Line, range: Range<usize>) -> Option<Target> {
     let mut segments: Vec<Segment> = Vec::new();
-    for glyph in line
-        .glyphs
-        .iter()
-        .filter(|g| g.bytes.start < range.end && g.bytes.end > range.start)
-    {
+    for glyph in line.glyphs_in(&range) {
         if glyph.style.hidden {
             return None;
         }

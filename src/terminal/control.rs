@@ -1,6 +1,9 @@
 use vte::Params;
 
-use super::{Cell, CursorStyle, Duration, Instant, MouseMode, Style, Terminal};
+use super::{
+    Cell, CursorStyle, Duration, Instant, MouseMode, Style, SynchronizedUpdate,
+    Terminal,
+};
 
 impl Terminal {
     pub(super) fn csi(&mut self, params: &Params, prefix: &[u8], end: char) {
@@ -308,8 +311,17 @@ impl Terminal {
             }
             2004 => self.bracketed_paste = enabled,
             2026 => {
-                self.sync_deadline = enabled
-                    .then(|| Instant::now() + Duration::from_millis(150));
+                self.sync_update = if enabled {
+                    let until = Instant::now() + Duration::from_millis(150);
+                    SynchronizedUpdate::Active(until)
+                } else if self
+                    .synchronized_until()
+                    .is_some_and(|t| t > Instant::now())
+                {
+                    SynchronizedUpdate::Complete
+                } else {
+                    SynchronizedUpdate::Idle
+                };
             }
             _ => (),
         }
@@ -332,7 +344,9 @@ impl Terminal {
             1006 => self.mouse_sgr,
             1007 => self.alternate_scroll,
             2004 => self.bracketed_paste,
-            2026 => self.sync_deadline.is_some_and(|t| t > Instant::now()),
+            2026 => self
+                .synchronized_until()
+                .is_some_and(|t| t > Instant::now()),
             _ => return 0,
         };
         if enabled { 1 } else { 2 }

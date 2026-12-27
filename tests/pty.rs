@@ -89,7 +89,9 @@ fn blocked_input_is_retained_and_retried() {
     assert!(!pty.flush_input().unwrap());
     while !output.contains("DONE") {
         assert!(Instant::now() < deadline, "{output}");
-        let _ = wake_rx.recv_timeout(Duration::from_millis(50));
+        wake_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
         pty.flush_input().unwrap();
         pty.begin_output_batch();
         while let Ok(event) = pty.output.try_recv() {
@@ -267,4 +269,28 @@ fn new_window_shell_starts_in_reported_directory() {
         String::from_utf8(output).unwrap(),
         format!("{}\r\nCLEAN\r\n", dir.display())
     );
+}
+
+#[test]
+fn input_after_an_oversized_paste_wakes_even_without_echo() {
+    let cmd = [
+        "/bin/sh".into(),
+        "-c".into(),
+        "stty raw -echo; printf READY; exec cat >/dev/null".into(),
+    ];
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut pty = Pty::spawn(&cmd, PtySize::default(), move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    let timeout = Duration::from_secs(5);
+    rx.recv_timeout(timeout).unwrap();
+    let Event::Output(bytes) = pty.output.recv_timeout(timeout).unwrap() else {
+        panic!("missing child readiness signal");
+    };
+    assert_eq!(bytes, b"READY");
+    pty.begin_output_batch();
+    assert!(!pty.write(vec![0; 1024 * 1024 + 1]).unwrap());
+    assert!(pty.write(b"x".to_vec()).unwrap());
+    rx.recv_timeout(timeout).unwrap();
 }

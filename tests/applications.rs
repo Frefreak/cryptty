@@ -850,8 +850,9 @@ fn image_probe_case(
                     assert!(
                         text.contains(
                             "DA2 identity query failed at passthrough depth 1"
-                        ) && text
-                            .contains("No matching reply within 2 seconds")
+                        ) && text.contains(
+                            "Missing terminal replies within 2 seconds"
+                        ) && text.contains("0/1 replies")
                             && text.contains("0 input bytes received"),
                         "{text}"
                     );

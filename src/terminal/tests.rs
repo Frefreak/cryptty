@@ -14,7 +14,7 @@ fn row_equality_matches_visible_cells_with_different_storage() {
                     },
                 );
                 for x in 0..prefix {
-                    let blank = row.blank.clone();
+                    let blank = row.blank().clone();
                     row.set(x, blank);
                 }
                 rows.push(row.clone());
@@ -152,7 +152,7 @@ fn printable_fast_path_matches_general_placement() {
             fast.feed(prefix.as_bytes());
             general.feed(prefix.as_bytes());
             fast.put(ch);
-            general.put_slow(ch);
+            general.put_slow(ch, ch.width().unwrap_or(0));
             assert_eq!(fast.rows, general.rows, "{prefix:?}, {ch:?}");
             assert_eq!(fast.cursor, general.cursor);
             assert_eq!(fast.pending_wrap, general.pending_wrap);
@@ -291,7 +291,7 @@ fn row_snapshots_copy_logical_cells_across_widths_and_clears() {
 
 impl Terminal {
     fn feed_unbuffered(&mut self, mut bytes: &[u8]) -> Vec<u8> {
-        let mut parser = self.parser.take().unwrap();
+        let mut parser = self.parser.take().unwrap_or_default();
         while let Some(index) = memchr::memchr2(0x18, 0x1a, bytes) {
             parser.advance(self, &bytes[..index]);
             self.cancelling = true;
@@ -340,6 +340,51 @@ fn buffered_parser_matches_direct_callbacks_at_every_chunk_boundary() {
             assert_eq!(buffered.title, direct.title);
         }
     }
+}
+
+#[test]
+fn scrolling_complete_lines_matches_individual_callbacks() {
+    let text = "a\r\n12345\r\n1234567890\r\nabcdef\r\n".repeat(23);
+    for height in [1, 2, 4, 5, 34] {
+        for setup in [
+            "",
+            "\x1b[?1049h",
+            "\x1b[32;44m\x1b]8;;https://example.com\x1b\\",
+            "\x1b[?7l",
+            "\x1b[4h",
+            "\x1b(0",
+            "\x1b[2;4r",
+            "\x1b[1;4r\x1b[?6h",
+        ] {
+            let mut batched = Terminal::new(5, height);
+            let mut direct = Terminal::new(5, height);
+            let bytes = format!("{setup}\x1b[999H{text}\x1b[2b\x1b[6n");
+            for part in bytes.as_bytes().chunks(257) {
+                assert_eq!(batched.feed(part), direct.feed_unbuffered(part));
+                assert_eq!(batched.rows, direct.rows, "{height} {setup:?}");
+                assert_eq!(batched.history, direct.history);
+                assert_eq!(batched.cursor, direct.cursor);
+                assert_eq!(batched.pending_wrap, direct.pending_wrap);
+                assert_eq!(batched.preceding, direct.preceding);
+            }
+        }
+    }
+}
+
+#[test]
+fn scrolling_complete_lines_preserves_command_output_and_history() {
+    let mut term = Terminal::new(5, 4);
+    let mut direct = Terminal::new(5, 4);
+    let command = b"\x1b[4H\x1b]133;C\x07a\r\nbc\r\ndef\r\ng\x1b]133;D\x07";
+    term.feed(command);
+    direct.feed_unbuffered(command);
+    assert_eq!(term.last_command_output().unwrap(), "a\nbc\ndef\ng");
+    let bytes = "ab\r\ncdefgh\r\nz\r\n".repeat(reflow::HISTORY_LIMIT / 4 + 7);
+    term.feed(bytes.as_bytes());
+    direct.feed_unbuffered(bytes.as_bytes());
+    assert_eq!(term.history.len(), reflow::HISTORY_LIMIT);
+    assert_eq!(term.history, direct.history);
+    assert_eq!(term.rows, direct.rows);
 }
 
 #[test]
@@ -456,4 +501,208 @@ fn theme_reload_preserves_content_and_updates_color_reset_defaults() {
     assert_eq!(terminal.color(Color::Indexed(1)), 0x445566);
     terminal.feed(b"\x1bc");
     assert_eq!(terminal.color(Color::Background), 0x223344);
+}
+
+#[test]
+fn shared_ascii_attributes_survive_splitting_and_local_edits() {
+    let mut t = Terminal::new(12, 3);
+    t.feed(b"\x1b[31m\x1b]8;;https://example.org/\x07abcdef");
+    let original = t.rows[0].clone();
+    let link = original[0].hyperlink.clone();
+    assert!(link.is_some());
+    t.feed(b"ghij\x1b]8;;\x07\x1b[0m\x1b[H");
+    t.resize(5, 4);
+    assert_eq!(t.rows[1][4].hyperlink, link);
+    t.feed("\x1b[1;2H中".as_bytes());
+    assert!(t.rows[0][1].hyperlink.is_none());
+    assert_eq!(t.rows[0][3].hyperlink, link);
+    assert_eq!(t.rows[0][3].style().fg, Color::Indexed(1));
+    assert_eq!(original[1].hyperlink, link);
+    assert!(original[6].hyperlink.is_none());
+}
+
+#[test]
+fn empty_snapshot_releases_a_previously_expanded_link() {
+    let mut t = Terminal::new(10, 2);
+    t.feed(b"\x1b]8;;https://example.org/\x07link\x1b]8;;\x07");
+    let mut row = t.rows[0].clone();
+    let link = Arc::downgrade(row[0].hyperlink.as_ref().unwrap());
+    drop(t);
+    row.clone_from(&Row::new(10, Style::default()));
+    assert!(link.upgrade().is_none());
+}
+
+#[test]
+fn scrolling_empty_lines_releases_the_oldest_compact_link() {
+    let mut t = Terminal::new(80, 1);
+    t.feed(b"\x1b]8;;https://example.org/\x07text\x1b]8;;\x07");
+    let link = Arc::downgrade(t.rows[0][0].hyperlink.as_ref().unwrap());
+    let allocation = t.rows[0].storage_id();
+    t.feed(&b"\r\n".repeat(reflow::HISTORY_LIMIT + 1));
+    assert_eq!(t.rows[0].storage_id(), allocation);
+    assert!(link.upgrade().is_none());
+}
+
+#[test]
+fn unicode_spans_match_individual_callbacks_across_wraps_and_splits() {
+    let data = concat!(
+        "文档中英e\u{301}😀日文\r\n甲乙丙丁戊己\r\n",
+        "ab中\u{301}🙂👨\u{200d}💻abc\r\n",
+        "⏸\u{fe0f}\tA\u{301}\u{308}文\u{85}字\r\n",
+        "\x1b[?7l结束✈\u{fe0f}测\x1b[?7h\r\n",
+        "\x1b[5;34m☀️ hello世界\r\n\x1b[0m末尾字",
+    )
+    .as_bytes();
+    for cols in [2, 3, 5, 8, 15, 19] {
+        for size in [1, 2, 3, 5, 8, 9, 17, 32, 97, data.len()] {
+            let mut fast = Terminal::new(cols, 3);
+            let mut slow = Terminal::new(cols, 3);
+            for (i, chunk) in data.chunks(size).enumerate() {
+                let desc = (cols, size, i);
+                assert_eq!(fast.feed(chunk), slow.feed_unbuffered(chunk));
+                assert_eq!(fast.cursor, slow.cursor, "{desc:?}");
+                assert_eq!(fast.pending_wrap, slow.pending_wrap, "{desc:?}");
+                assert_eq!(fast.preceding, slow.preceding, "{desc:?}");
+                assert_eq!(fast.rows, slow.rows, "{desc:?}");
+                assert_eq!(fast.history, slow.history, "{desc:?}");
+                assert_eq!(fast.has_blinking_text(), slow.has_blinking_text());
+            }
+            fast.resize(7, 9);
+            slow.resize(7, 9);
+            assert_eq!(fast.rows, slow.rows);
+            assert_eq!(fast.history, slow.history);
+        }
+    }
+}
+
+#[test]
+fn text_and_blink_caches_follow_writes_but_preserve_the_snapshot() {
+    let mut t = Terminal::new(20, 2);
+    let range = t.line_selection(Position { row: 0, col: 0 });
+    let text = |t: &Terminal| t.selected_text(range);
+    t.feed("prefix\x1b[5m中文\x1b[0m".as_bytes());
+    assert_eq!(text(&t), "prefix中文\n");
+    assert!(t.has_blinking_text());
+    let snapshot = t.visible_snapshot();
+    t.feed(b"\x1b[7G\x1b[K");
+    assert_eq!(text(&t), "prefix\n");
+    assert!(!t.has_blinking_text());
+    t.feed(b"\x1b[5mA\x1b[0m");
+    assert_eq!(text(&t), "prefixA\n");
+    assert!(t.has_blinking_text());
+    t.feed(b"\x1b[2K");
+    assert!(!t.has_blinking_text());
+    assert_eq!(text(&t), "\n");
+    assert_eq!(text(&snapshot), "prefix中文\n");
+    assert!(snapshot.has_blinking_text());
+}
+
+#[test]
+fn partial_run_overwrite_preserves_both_edges_and_attributes() {
+    let mut t = Terminal::new(20, 2);
+    t.feed(b"\x1b[31m0123456789");
+    let before = t.rows[0].clone();
+    assert_eq!(t.rows[0][4].style().fg, Color::Indexed(1));
+    t.feed(b"\x1b[4Gabc\x1b[9GDEFG\x1b[11G\x1b[K");
+    assert_eq!(t.rows[0].cells.ascii(), Some(&b"012abc67DE"[..]));
+    let range = t.line_selection(Position { row: 0, col: 0 });
+    assert_eq!(t.selected_text(range), "012abc67DE\n");
+    assert_eq!(
+        before[3].content,
+        Content::Text {
+            text: CellText::new('3', false)
+        }
+    );
+    t.feed(b"\x1b[4G\x1b[32mX");
+    assert_eq!(t.rows[0][3].style().fg, Color::Indexed(2));
+    assert_eq!(t.rows[0][4].style().fg, Color::Indexed(1));
+    assert_eq!(t.selected_text(range), "012Xbc67DE\n");
+}
+
+#[test]
+fn erasing_a_link_releases_it_in_both_compact_and_edited_rows() {
+    for edit in [false, true] {
+        let mut t = Terminal::new(12, 2);
+        t.feed(b"a\x1b]8;;https://example.org/\x07bc\x1b]8;;\x07");
+        if edit {
+            t.feed(b"\r\x1b[31mA");
+        }
+        let link = Arc::downgrade(t.rows[0][1].hyperlink.as_ref().unwrap());
+        t.feed(b"\x1b[2G\x1b[K");
+        let snapshot = t.rows[0].clone();
+        drop(t);
+        assert!(link.upgrade().is_none());
+        assert!(snapshot[1].hyperlink.is_none());
+    }
+}
+
+#[test]
+fn styled_text_survives_split_input_snapshots_and_width_changes() {
+    let bytes = concat!(
+        "\x1b[32m开头\x1b[0m abc\x1b[5m中\u{301}尾\x1b[0m",
+        "\x1b]8;;https://example.com/\x07link💡\x1b]8;;\x07",
+        " \x1b[34m末\x1b[0m\r\n",
+    )
+    .as_bytes();
+    for size in 1..=bytes.len() {
+        let mut t = Terminal::new(22, 3);
+        let mut direct = Terminal::new(22, 3);
+        for chunk in bytes.chunks(size) {
+            t.feed(chunk);
+            direct.feed_unbuffered(chunk);
+        }
+        assert_eq!(t.rows, direct.rows);
+        let snapshot = t.visible_snapshot();
+        assert_eq!(snapshot.rows, direct.rows);
+        assert!(snapshot.has_blinking_text());
+        for width in [5, 7, 23] {
+            t.resize(width, 10);
+            direct.resize(width, 10);
+            assert_eq!(t.rows, direct.rows);
+            assert_eq!(t.cursor, direct.cursor);
+        }
+    }
+}
+
+#[test]
+fn utf8_c1_controls_survive_a_split_sequence() {
+    for control in 0x80..=0x9f {
+        let mut whole = Terminal::new(12, 4);
+        let mut split = Terminal::new(12, 4);
+        whole.feed(&[b'A', 0xc2, control, b'B']);
+        split.feed(&[b'A', 0xc2]);
+        split.feed(&[control, b'B']);
+        assert_eq!(whole.cursor, split.cursor, "{control:#x}");
+        assert_eq!(whole.rows, split.rows, "{control:#x}");
+        assert_eq!(whole.preceding, split.preceding, "{control:#x}");
+    }
+}
+
+#[test]
+fn only_an_explicit_frame_boundary_skips_redraw_coalescing() {
+    let frame = "\x1b[?2026hchange\x1b[?2026l";
+    for tail in ["", "text", "\x1b[2J", "\x18more", "\x1b[?2026h"] {
+        let input = format!("{frame}{tail}");
+        for split in 0..=input.len() {
+            let mut term = Terminal::new(32, 4);
+            term.feed(&input.as_bytes()[..split]);
+            term.feed(&input.as_bytes()[split..]);
+            assert_eq!(
+                term.synchronized_update_complete(),
+                tail.is_empty(),
+                "split {split}, tail {tail:?}"
+            );
+            assert_eq!(
+                term.synchronized_until().is_some(),
+                tail == "\x1b[?2026h"
+            );
+        }
+    }
+    let mut term = Terminal::new(32, 4);
+    term.feed(b"\x1b[?2026l");
+    assert!(!term.synchronized_update_complete());
+    term.sync_update = SynchronizedUpdate::Active(Instant::now());
+    term.feed(b"\x1b[?2026l");
+    assert!(!term.synchronized_update_complete());
+    assert_eq!(term.synchronized_until(), None);
 }

@@ -349,3 +349,23 @@ fn command_output_is_complete_and_limits_are_inclusive() {
     t.feed(b"\x1b]133;C\x07one\r\ntwo\x1b[1A\x1b[2K\x1b]133;D\x07");
     assert!(t.last_command_output().is_err());
 }
+
+#[test]
+fn capture_limit_diagnostics_do_not_depend_on_unicode_chunk_size() {
+    for size in 1..=6 {
+        let mut t = Terminal::new(12, 2);
+        t.output_limits.max_lines = 1;
+        t.output_limits.max_bytes = 4;
+        t.feed(b"\x1b]133;C\x07\r\n");
+        for chunk in "中日".as_bytes().chunks(size) {
+            t.feed(chunk);
+        }
+        t.feed(b"\x1b]133;D\x07");
+        assert!(
+            t.last_command_output()
+                .unwrap_err()
+                .to_string()
+                .contains("1 lines")
+        );
+    }
+}

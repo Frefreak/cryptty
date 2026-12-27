@@ -31,6 +31,7 @@ pub struct Pty {
     input: SyncSender<Vec<u8>>,
     pub output: Receiver<Event>,
     output_pending: Arc<AtomicBool>,
+    input_blocked: Arc<AtomicBool>,
     pending: VecDeque<Vec<u8>>,
     pending_bytes: usize,
 }
@@ -93,6 +94,8 @@ impl Pty {
         let (output_tx, output) = mpsc::sync_channel(64);
         let (input, input_rx) = mpsc::sync_channel::<Vec<u8>>(64);
         let wake = Arc::new(wake);
+        let input_blocked = Arc::new(AtomicBool::new(false));
+        let writer_blocked = input_blocked.clone();
         let reader_wake = wake.clone();
         let output_pending = Arc::new(AtomicBool::new(false));
         let reader_pending = output_pending.clone();
@@ -129,7 +132,9 @@ impl Pty {
                     wake();
                     break;
                 }
-                wake();
+                if writer_blocked.swap(false, Ordering::AcqRel) {
+                    wake();
+                }
             }
         });
         Ok(Self {
@@ -138,6 +143,7 @@ impl Pty {
             input,
             output,
             output_pending,
+            input_blocked,
             pending: VecDeque::new(),
             pending_bytes: 0,
         })
@@ -151,6 +157,8 @@ impl Pty {
     // False means the bounded backlog rejected this input without closing.
     pub fn write(&mut self, bytes: Vec<u8>) -> Result<bool> {
         if self.pending_bytes + bytes.len() > 1024 * 1024 {
+            // Clear the backlog warning on the next successful write.
+            self.input_blocked.store(true, Ordering::Release);
             return Ok(false);
         }
         if !bytes.is_empty() {
@@ -164,7 +172,16 @@ impl Pty {
     pub fn flush_input(&mut self) -> Result<bool> {
         while let Some(bytes) = self.pending.pop_front() {
             let len = bytes.len();
-            match self.input.try_send(bytes) {
+            let result = match self.input.try_send(bytes) {
+                Err(TrySendError::Full(bytes)) => {
+                    // Register before retrying so a concurrent drain cannot
+                    // strand this input without a wakeup.
+                    self.input_blocked.store(true, Ordering::Release);
+                    self.input.try_send(bytes)
+                }
+                other => other,
+            };
+            match result {
                 Ok(()) => self.pending_bytes -= len,
                 Err(TrySendError::Full(bytes)) => {
                     self.pending.push_front(bytes);

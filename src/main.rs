@@ -104,20 +104,35 @@ impl App {
         if let Some(format) = self.opengl_color_format {
             window_settings.opengl_color_format = format;
         }
-        let display = display::Display::new(
-            window.clone(),
-            self.renderer_choice,
-            window_settings,
-        )?;
-        let renderer = Renderer::with_options(
-            self.config.font.size.pixels(window.scale_factor()),
-            self.config.window.padding.physical(window.scale_factor()),
-            self.config.font.hinting,
-            &self.config.font.family,
-            &self.config.font.codepoint_map,
-            &self.config.font.fallback,
-            self.config.font.embolden,
-        )?;
+        let scale = window.scale_factor();
+        let font = &self.config.font;
+        let make_renderer = || {
+            Renderer::with_options(
+                font.size.pixels(scale),
+                window_settings.padding.physical(scale),
+                font.hinting,
+                &font.family,
+                &font.codepoint_map,
+                &font.fallback,
+                font.embolden,
+            )
+        };
+        let make_display = || {
+            display::Display::new(
+                window.clone(),
+                self.renderer_choice,
+                window_settings,
+            )
+        };
+        // Font discovery can run while Vulkan and the surface initialize.
+        #[cfg(target_os = "linux")]
+        let (display, renderer) = std::thread::scope(|scope| {
+            let fonts = scope.spawn(make_renderer);
+            (make_display(), fonts.join().expect("font loader"))
+        });
+        #[cfg(not(target_os = "linux"))]
+        let (display, renderer) = (make_display(), make_renderer());
+        let (display, renderer) = (display?, renderer?);
         let size = window.inner_size();
         let (cols, rows) = renderer.grid_size(size.width, size.height);
         let mut terminal =
@@ -205,6 +220,13 @@ impl View {
     }
 
     fn update_title(&mut self) {
+        if self.vim.is_none()
+            && !self.backlog_full
+            && !self.config_reload_failed
+            && self.displayed_title == self.terminal.title
+        {
+            return;
+        }
         let mut title = self.terminal.title.clone();
         if let Some(mode) = &self.vim {
             title.push_str(" — ");
@@ -531,18 +553,15 @@ impl ApplicationHandler<()> for App {
                 Ok(pty::Event::Output(bytes)) => {
                     processed += 1;
                     let selection = view.terminal.selection;
-                    if view.vim.is_none()
-                        && !view.terminal.hovered_link.is_empty()
-                    {
-                        view.renderer.invalidate();
-                    }
-                    if view.vim.is_none() {
+                    if processed == 1 && view.vim.is_none() {
                         view.tmux.invalidate();
                     }
                     let replies = view.terminal.feed(&bytes);
                     view.selection_after_output(selection);
                     view.apply_effects();
-                    if let Err(error) = view.send_input(replies) {
+                    if !replies.is_empty()
+                        && let Err(error) = view.send_input(replies)
+                    {
                         self.fail(events, error);
                         return;
                     }
@@ -573,7 +592,11 @@ impl ApplicationHandler<()> for App {
         view.update_title();
         view.refresh_pointer();
         if changed && view.vim.is_none() && view.preview_screen().is_none() {
-            view.defer_redraw();
+            if view.terminal.synchronized_update_complete() {
+                view.redraw.complete(Instant::now());
+            } else {
+                view.defer_redraw();
+            }
         }
     }
 

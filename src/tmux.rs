@@ -197,13 +197,10 @@ impl PaneText {
 
     fn matches(&self, display: &Terminal) -> bool {
         self.terminal.rows.iter().enumerate().all(|(y, row)| {
-            display.rows.get(self.origin.row + y).is_some_and(|screen| {
-                row.iter().enumerate().all(|(x, cell)| {
-                    screen
-                        .get(self.origin.col + x)
-                        .is_some_and(|other| cell.content == other.content)
-                })
-            })
+            display
+                .rows
+                .get(self.origin.row + y)
+                .is_some_and(|screen| row.matches_text(screen, self.origin.col))
         })
     }
 
@@ -260,13 +257,11 @@ impl CapturedPane {
         let mut matching = Vec::new();
         for (y, row) in terminal.rows.iter_mut().enumerate() {
             let source = display.rows.get(pane.origin.row + y)?;
-            let mut same = true;
-            for x in 0..row.len() {
-                let visible = source.get(pane.origin.col + x)?;
-                same &= row[x].content == visible.content;
-                row[x].clone_from(visible);
-            }
-            matching.push(same);
+            let mut visible =
+                source.copy_columns(pane.origin.col, row.len())?;
+            matching.push(row.matches_text(&visible, 0));
+            visible.wrapped = row.wrapped;
+            *row = visible;
         }
         // A wrap is reliable only when both rows match the frozen screen.
         for (y, row) in terminal.rows.iter_mut().enumerate() {
@@ -449,7 +444,7 @@ impl Snapshot {
         );
         let mut panes = Vec::new();
         for ((origin, width, height, in_mode, cwd), captures) in
-            bounds.into_iter().zip(replies.chunks_exact(2))
+            bounds.into_iter().zip(replies.as_chunks::<2>().0)
         {
             if let Some(terminal) =
                 pane_terminal(width, height, &captures[0], &captures[1])
@@ -519,14 +514,14 @@ fn pane_terminal(
     physical: &str,
     logical: &str,
 ) -> Option<Terminal> {
-    let mut terminal = Terminal::new(width, height);
+    let mut terminal = Terminal::for_capture(width, height)?;
     let mut logical = logical.strip_suffix('\n')?.split('\n');
     let mut remaining = logical.next()?;
-    let lines: Vec<_> = physical.strip_suffix('\n')?.split('\n').collect();
-    if lines.len() != height {
+    let lines = physical.strip_suffix('\n')?.split('\n');
+    if lines.clone().count() != height {
         return None;
     }
-    for (y, line) in lines.iter().enumerate() {
+    for (y, line) in lines.enumerate() {
         let trimmed = line.trim_end_matches(' ');
         let ends_line = remaining.trim_end_matches(' ') == trimmed
             && remaining.len() <= line.len();
@@ -539,14 +534,7 @@ fn pane_terminal(
         };
         let rest = remaining.strip_prefix(content)?;
         // Copy mode can retain wraps from a narrower pane after a resize.
-        let mut row = Terminal::new(width + 2, 2);
-        row.feed(content.as_bytes());
-        let (columns, row_index) = row.cursor;
-        if row_index != 0 || columns > width {
-            return None;
-        }
-        terminal.feed(format!("\x1b[{};1H", y + 1).as_bytes());
-        terminal.feed(content.as_bytes());
+        let columns = terminal.capture_row(y, content)?;
         terminal.rows[y].wrapped = (!ends_line).then_some(columns);
         if ends_line {
             match logical.next() {

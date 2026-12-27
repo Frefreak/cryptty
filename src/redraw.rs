@@ -30,11 +30,19 @@ impl Redraw {
     }
 
     pub(super) fn defer(&mut self, now: Instant) {
+        self.schedule(now, QUIET_PERIOD);
+    }
+
+    pub(super) fn complete(&mut self, now: Instant) {
+        self.schedule(now, Duration::ZERO);
+    }
+
+    fn schedule(&mut self, now: Instant, quiet: Duration) {
         let pending = self.pending.get_or_insert(Pending {
             first: now,
-            deadline: now + QUIET_PERIOD,
+            deadline: now,
         });
-        pending.deadline = (now + QUIET_PERIOD).min(pending.first + MAX_DELAY);
+        pending.deadline = (now + quiet).min(pending.first + MAX_DELAY);
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -53,6 +61,26 @@ impl Redraw {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_frame_skips_only_the_quiet_period() {
+        let start = Instant::now();
+        let mut redraw = Redraw::default();
+        redraw.defer(start);
+        let end = start + Duration::from_millis(1);
+        redraw.complete(end);
+        assert_eq!(redraw.deadline(), Some(end));
+
+        let interval = Duration::from_millis(16);
+        redraw.presented(end, interval);
+        redraw.complete(end + Duration::from_millis(1));
+        assert_eq!(redraw.deadline(), Some(end + interval));
+
+        let later = end + interval;
+        redraw.presented(later, Duration::ZERO);
+        redraw.defer(later);
+        assert_eq!(redraw.deadline(), Some(later + QUIET_PERIOD));
+    }
 
     #[test]
     fn input_priority_covers_split_output_and_expires() {

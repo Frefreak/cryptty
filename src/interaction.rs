@@ -34,6 +34,7 @@ pub(super) struct Interaction {
     selection_anchor: Option<SelectionAnchor>,
     clicks: Clicks,
     pointer_inside: bool,
+    cursor_icon: Option<CursorIcon>,
     pending_link: Option<PendingLink>,
     hover: hover::Hover,
 }
@@ -260,9 +261,7 @@ impl View {
     }
 
     pub(super) fn clear_selection(&mut self) {
-        if self.terminal.selection.take().is_some() {
-            self.renderer.invalidate();
-        }
+        self.terminal.selection = None;
         self.interaction.selection_anchor = None;
         self.interaction.clicks = Clicks::default();
     }
@@ -271,12 +270,8 @@ impl View {
         &mut self,
         previous: Option<TextRange>,
     ) {
-        if self
-            .interaction
-            .selection_after_output(previous, self.terminal.selection)
-        {
-            self.renderer.invalidate();
-        }
+        self.interaction
+            .selection_after_output(previous, self.terminal.selection);
     }
 
     pub(super) fn pointer_left(&mut self) {
@@ -285,6 +280,7 @@ impl View {
         }
         self.interaction.pointer_inside = false;
         self.refresh_pointer();
+        self.interaction.cursor_icon = None;
     }
 
     pub(super) fn video_pointer(&self) -> Option<(usize, usize)> {
@@ -297,6 +293,13 @@ impl View {
             (x as usize).checked_sub(left)?,
             (y as usize).checked_sub(top)?,
         ))
+    }
+
+    fn set_pointer_icon(&mut self, icon: CursorIcon) {
+        // Repeating set_cursor also sends a Wayland request on each PTY wake.
+        if self.interaction.cursor_icon.replace(icon) != Some(icon) {
+            self.window.set_cursor(icon);
+        }
     }
 
     pub(super) fn refresh_pointer(&mut self) {
@@ -328,7 +331,7 @@ impl View {
                     self.window.request_redraw();
                 }
             }
-            self.window.set_cursor(cursor);
+            self.set_pointer_icon(cursor);
             return;
         }
         let available = self.terminal.mouse_mode == MouseMode::Off
@@ -388,18 +391,17 @@ impl View {
         );
         if self.terminal.hovered_link != hovered || tooltip_changed {
             self.terminal.hovered_link = hovered;
-            self.renderer.invalidate();
             self.window.request_redraw();
         }
-        self.window.set_cursor(
+        let icon =
             if available && link.is_some() && self.modifiers.control_key() {
                 CursorIcon::Pointer
             } else if available {
                 CursorIcon::Text
             } else {
                 CursorIcon::Default
-            },
-        );
+            };
+        self.set_pointer_icon(icon);
     }
 
     fn lookup_link(&self, position: Position) -> Lookup {
@@ -449,9 +451,11 @@ impl View {
                 )
             }
         };
-        self.terminal.selection = (range.start != range.end).then_some(range);
-        self.renderer.invalidate();
-        self.window.request_redraw();
+        let selection = (range.start != range.end).then_some(range);
+        if self.terminal.selection != selection {
+            self.terminal.selection = selection;
+            self.window.request_redraw();
+        }
     }
 
     fn copy_selection(&mut self) {

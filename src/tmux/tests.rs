@@ -20,7 +20,60 @@ fn captures_distinguish_wrapping_from_explicit_newlines() {
 }
 
 #[test]
+fn plain_and_complex_capture_rows_match_terminal_input() {
+    for (width, lines) in [
+        (2, "中\n©\u{fe0f}\n\nxy\n"),
+        (12, "word\n中e\u{301}\nA\tB\ne\u{301}\u{308}\nplain\n"),
+    ] {
+        let height = lines.lines().count();
+        let actual = pane_terminal(width, height, lines, lines).unwrap();
+        let mut expected = Terminal::new(width, height);
+        for (i, line) in lines.lines().enumerate() {
+            expected.feed(format!("\x1b[{};1H{line}", i + 1).as_bytes());
+        }
+        assert_eq!(actual.rows, expected.rows);
+        assert_eq!(actual.cursor, expected.cursor);
+    }
+}
+
+#[test]
+fn pane_matching_ignores_blank_styles_but_checks_wide_cells() {
+    let mut term = Terminal::new(10, 1);
+    term.feed("\x1b[2G中a\x1b[44m\x1b[K".as_bytes());
+    let pane = pane_terminal(4, 1, "中a \n", "中a\n").unwrap();
+    let row = &pane.rows[0];
+    assert!(row.matches_text(&term.rows[0], 1));
+    assert!(!row.matches_text(&term.rows[0], 2));
+    assert!(!row.matches_text(&term.rows[0], 7));
+    term.feed("\x1b[5G中".as_bytes());
+    assert!(!row.matches_text(&term.rows[0], 1));
+}
+
+#[test]
+fn links_and_words_span_empty_soft_wraps() {
+    let terminal = pane_terminal(
+        10,
+        3,
+        "https://a/\n          \nend       \n",
+        "https://a/end\n",
+    )
+    .unwrap();
+    assert_eq!(terminal.rows[1].wrapped, Some(0));
+    for pos in [p(0, 1), p(2, 1)] {
+        assert_eq!(terminal.link_at(pos).unwrap().uri, "https://a/end");
+    }
+    let word =
+        pane_terminal(5, 4, "begin\n     \n     \nend  \n", "beginend\n")
+            .unwrap();
+    for pos in [p(0, 1), p(3, 1)] {
+        assert_eq!(word.selected_text(word.word_selection(pos)), "beginend");
+    }
+}
+
+#[test]
 fn inconsistent_captures_are_rejected() {
+    assert!(pane_terminal(1, 1, "ab\n", "ab\n").is_none());
+    assert!(pane_terminal(1, 1, "中\n", "中\n").is_none());
     assert!(
         pane_terminal(10, 2, "https://a/\nchanged   \n", "https://a/old\n")
             .is_none()
@@ -186,9 +239,16 @@ fn real_tmux_split_recovers_url_and_tracks_layout_changes() {
         };
         let replies = terminal.feed(&bytes);
         pty.write(replies).unwrap();
-        if matches!(&terminal.rows[3][41].content,
-                    Content::Text { text } if text.chars().next() == Some('4'))
-        {
+        // Each pane can finish printing first. Freeze only a complete frame.
+        let displayed = |col: usize, start: usize, value: &str| {
+            value.chars().enumerate().all(|(i, ch)| {
+                let offset = start + i;
+                let cell = &terminal.rows[1 + offset / 40][col + offset % 40];
+                matches!(&cell.content, Content::Text { text }
+                    if text.chars().eq([ch]))
+            })
+        };
+        if displayed(0, 35, uuid) && displayed(41, 0, uri) {
             break;
         }
     }
@@ -527,6 +587,40 @@ fn focused_media_ignores_an_unavailable_neighbour() {
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].text, "/work/clip.mp4");
     assert_eq!(targets[0].segments[0].start, p(0, 16));
+}
+
+#[test]
+fn copy_mode_rejects_either_half_of_a_wide_glyph() {
+    let mut screen = Terminal::new(4, 1);
+    screen.feed("x中y".as_bytes());
+    for (col, width, valid) in
+        [(0, 1, true), (1, 1, false), (2, 1, false), (1, 2, true)]
+    {
+        let capture = CapturedPane::CopyMode(PaneText {
+            origin: p(0, col),
+            terminal: pane_terminal(width, 1, "\n", "\n").unwrap(),
+        });
+        assert_eq!(capture.visible(&screen).is_some(), valid, "{col}");
+    }
+}
+
+#[test]
+fn one_column_panes_use_exactly_the_requested_cell() {
+    let mut screen = Terminal::new(2, 2);
+    screen.feed("ab\r\nce\u{301}".as_bytes());
+    let pane = PaneText {
+        origin: p(0, 0),
+        terminal: screen,
+    };
+    for (col, text) in [(1, "b\ne\u{301}\n"), (0, "a\nc\n")] {
+        let input = format!("{col} 0 1 2\n{text}\0{text}");
+        let part = pane.remote_pane(&input).unwrap();
+        assert!(part.matches(&pane.terminal));
+        assert_eq!(part.terminal.cols(), 1);
+        assert!(part.terminal.rows.iter().all(|row| row.len() == 1));
+        assert_eq!(part.terminal.cursor, (0, 1));
+        assert!(part.local_position(p(0, col + 1)).is_none());
+    }
 }
 
 #[test]

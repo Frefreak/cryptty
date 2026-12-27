@@ -2,7 +2,7 @@ use anyhow::Result;
 use swash::scale::image::{Content as ImageContent, Image};
 use unicode_width::UnicodeWidthChar;
 
-use crate::terminal::{Content, CursorShape, FontStyle, Terminal};
+use crate::terminal::{Content, CursorShape, FontStyle, Row, Terminal};
 use decoration::{cursor_layout, cursor_rects, decorations, vim_frame};
 
 #[cfg(target_os = "macos")]
@@ -15,6 +15,8 @@ mod font;
 mod agents;
 mod atlas;
 mod compositing;
+mod damage;
+use damage::Highlights;
 mod decoration;
 mod document;
 mod generated;
@@ -43,6 +45,7 @@ pub struct Renderer {
     rasterizer: font::Rasterizer,
     glyphs: glyph_cache::GlyphCache<Option<Image>>,
     coverage: compositing::CoverageCache,
+    image_columns: Vec<usize>,
     padding: (usize, usize),
     pub cell_width: usize,
     pub cell_height: usize,
@@ -51,10 +54,10 @@ pub struct Renderer {
     height: usize,
     pub pixels: Vec<u32>,
     opacity: crate::config::Opacity,
-    previous: std::collections::VecDeque<crate::terminal::Row>,
+    previous: std::collections::VecDeque<Row>,
     color_revision: u64,
     image_revision: u64,
-    text_blink_phase: u8,
+    highlights: Highlights,
     old_cursor: Option<(usize, usize)>,
     old_preedit_row: Option<usize>,
     old_vim_mode: bool,
@@ -96,6 +99,7 @@ impl Renderer {
             rasterizer,
             glyphs: Default::default(),
             coverage: Default::default(),
+            image_columns: Vec::new(),
             padding: (padding.0 as usize, padding.1 as usize),
             width: 0,
             height: 0,
@@ -104,7 +108,7 @@ impl Renderer {
             previous: std::collections::VecDeque::new(),
             color_revision: 0,
             image_revision: 0,
-            text_blink_phase: 0,
+            highlights: Highlights::default(),
             old_cursor: None,
             old_preedit_row: None,
             old_vim_mode: false,
@@ -158,58 +162,22 @@ impl Renderer {
         height: u32,
         preedit: &str,
     ) {
+        self.draw_with_damage(terminal, width, height, preedit);
+    }
+
+    /// Return the pixel rows that may differ from the last software frame.
+    pub fn draw_with_damage(
+        &mut self,
+        terminal: &Terminal,
+        width: u32,
+        height: u32,
+        preedit: &str,
+    ) -> std::ops::Range<usize> {
         let (width, height) = (width as usize, height as usize);
-        if (width, height) != (self.width, self.height) {
-            self.width = width;
-            self.height = height;
-            self.pixels = vec![terminal.theme().background; width * height];
-            self.invalidate();
-        }
-        if self.image_revision != terminal.graphics.revision {
-            self.image_revision = terminal.graphics.revision;
-            self.invalidate();
-        }
-        if self.color_revision != terminal.color_revision
-            || self.text_blink_phase != terminal.text_blink_phase
-        {
-            self.color_revision = terminal.color_revision;
-            self.text_blink_phase = terminal.text_blink_phase;
-            self.invalidate();
-        }
-        if self.old_vim_mode != terminal.vim_mode {
-            self.invalidate();
-        }
-        if terminal.document.is_some()
-            || self.tooltip.is_some()
-            || self.notice.is_some()
-            || self.picker.is_some()
-            || !self.markers.is_empty()
-        {
-            self.invalidate();
-        }
-        if self.previous.is_empty() {
-            let background = self.background(terminal.theme().background);
-            self.pixels.fill(background);
-        }
         let cursor = terminal.cursor_drawn().then_some(terminal.cursor);
         let preedit_row = (!preedit.is_empty()).then_some(terminal.cursor.1);
-        self.previous.truncate(terminal.rows.len());
-        for (y, row) in terminal.rows.iter().enumerate() {
-            let cursor_row = cursor.map(|c| c.1) == Some(y)
-                || self.old_cursor.map(|c| c.1) == Some(y)
-                || preedit_row == Some(y)
-                || self.old_preedit_row == Some(y);
-            if let Some(previous) = self.previous.get_mut(y) {
-                if *previous != *row {
-                    previous.clone_from(row);
-                } else if !cursor_row {
-                    continue;
-                }
-            } else {
-                self.previous.push_back(row.clone());
-            }
-            self.draw_row(y, terminal);
-        }
+        let damage =
+            self.update_rows(terminal, width, height, cursor, preedit_row);
         self.draw_document(terminal);
         if !preedit.is_empty() {
             let (mut x, y) = terminal.cursor;
@@ -271,10 +239,7 @@ impl Renderer {
                 self.solid(x, y, w, h, terminal.theme().palette[5]);
             }
         }
-        for rect in self.marker_rects((width, height)) {
-            let [x, y, w, h] = rect.bounds;
-            self.solid_alpha(x, y, w, h, rect.color, rect.alpha);
-        }
+        self.draw_markers((width, height));
         if let Some(panel) = self.overlay_panel(terminal) {
             for rect in &panel.rects {
                 let [x, y, w, h] = rect.bounds;
@@ -313,9 +278,7 @@ impl Renderer {
                 );
             }
         }
-        self.old_vim_mode = terminal.vim_mode;
-        self.old_cursor = cursor;
-        self.old_preedit_row = preedit_row;
+        damage
     }
 
     fn solid(&mut self, x: usize, y: usize, w: usize, h: usize, rgb: u32) {
@@ -342,20 +305,24 @@ impl Renderer {
                     0
                 };
                 self.pixels[start..end].fill(rgb | alpha);
+            } else if self.opacity.transparent() {
+                for pixel in &mut self.pixels[start..end] {
+                    *pixel = self.coverage.blend(*pixel, rgb, alpha);
+                }
             } else {
                 for pixel in &mut self.pixels[start..end] {
-                    *pixel = compositing::blend(
-                        *pixel,
-                        rgb,
-                        alpha,
-                        self.opacity.transparent(),
-                    );
+                    *pixel = blend(*pixel, rgb, alpha);
                 }
             }
         }
     }
 
-    fn draw_row(&mut self, y: usize, terminal: &Terminal) {
+    fn draw_row(
+        &mut self,
+        y: usize,
+        terminal: &Terminal,
+        columns: std::ops::Range<usize>,
+    ) {
         let row = &terminal.rows[y];
         let (_, top) = self.cell_origin(0, y);
         let tiles = images::tiles(
@@ -366,33 +333,38 @@ impl Renderer {
             self.cell_origin(0, y),
             self.content_end(),
         );
-        let (left, _) = self.cell_origin(0, y);
+        let (left, _) = self.cell_origin(columns.start, y);
         let background = self.background(terminal.theme().background);
         let (right, bottom) = self.content_end();
+        // Wide preedit text in the last column can extend past the grid.
+        let end = if columns.end == row.len() {
+            right
+        } else {
+            (left + columns.len() * self.cell_width).min(right)
+        };
         for py in top..(top + self.cell_height).min(bottom) {
             let start = py * self.width + left.min(right);
-            let end = py * self.width
-                + (left + row.len() * self.cell_width).min(right);
-            self.pixels[start..end].fill(background);
+            self.pixels[start..py * self.width + end].fill(background);
         }
         for tile in tiles.iter().filter(|t| t.z < -1_073_741_824) {
             self.paint_image(tile);
         }
-        for x in 0..row.len() {
-            if let Some(bg) = cell_background(terminal, x, y) {
-                let (left, _) = self.cell_origin(x, y);
-                self.solid(left, top, self.cell_width, self.cell_height, bg);
-            }
-        }
+        let columns = columns.start..columns.end.min(terminal.paint_columns(y));
+        backgrounds(terminal, y, columns.clone(), |x, len, bg| {
+            let (left, _) = self.cell_origin(x, y);
+            self.solid(left, top, self.cell_width * len, self.cell_height, bg);
+        });
         for tile in tiles.iter().filter(|t| t.z >= -1_073_741_824 && t.z < 0) {
             self.paint_image(tile);
         }
         let preview: Vec<_> = terminal.preview_columns(y).collect();
-        for (x, cell) in row.iter().enumerate() {
+        for (x, cell) in
+            row.iter().enumerate().take(columns.end).skip(columns.start)
+        {
             if preview.iter().any(|span| span.contains(&x)) {
                 continue;
             }
-            let style = terminal.cell_style(x, y);
+            let style = terminal.style_at(cell, x, y);
             if !terminal.text_visible(style) {
                 continue;
             }
@@ -433,25 +405,44 @@ impl Renderer {
     fn paint_image(&mut self, tile: &images::Tile<'_>) {
         let [x, y, w, h] = tile.rect;
         let [u, v, uw, vh] = tile.uv;
-        for py in 0..(h - 0.5).ceil().max(0.0) as usize {
-            for px in 0..(w - 0.5).ceil().max(0.0) as usize {
-                let sx = (u + (px as f32 + 0.5) * uw / w + 0.0001) as u32;
-                let sy = (v + (py as f32 + 0.5) * vh / h + 0.0001) as u32;
-                if sx >= tile.image.width || sy >= tile.image.height {
+        let width = ((w - 0.5).ceil() as usize)
+            .min(self.width.saturating_sub(x as usize));
+        let height = ((h - 0.5).ceil() as usize)
+            .min(self.height.saturating_sub(y as usize));
+        if width == 0 || height == 0 {
+            return;
+        }
+        let transparent = self.opacity.transparent();
+        let opaque = if transparent { 255 } else { 0 };
+        let stride = tile.image.width as usize;
+        let source = tile.image.rgba.as_chunks::<4>().0;
+        self.image_columns.clear();
+        self.image_columns.extend(
+            (0..width)
+                .map(|px| (u + (px as f32 + 0.5) * uw / w + 0.0001) as usize),
+        );
+        for py in 0..height {
+            let sy = (v + (py as f32 + 0.5) * vh / h + 0.0001) as usize;
+            if sy >= tile.image.height as usize {
+                continue;
+            }
+            let row = &source[sy * stride..(sy + 1) * stride];
+            let start = (y as usize + py) * self.width + x as usize;
+            let dest = &mut self.pixels[start..start + width];
+            for (&sx, pixel) in self.image_columns.iter().zip(dest) {
+                let Some(&[r, g, b, a]) = row.get(sx) else {
                     continue;
+                };
+                if a == 255 {
+                    *pixel = u32::from_be_bytes([opaque, r, g, b]);
+                } else if a != 0 {
+                    let rgb = u32::from_be_bytes([0, r, g, b]);
+                    *pixel = if transparent {
+                        self.coverage.blend(*pixel, rgb, a)
+                    } else {
+                        blend(*pixel, rgb, a)
+                    };
                 }
-                let at = (sy * tile.image.width + sx) as usize * 4;
-                let rgba = &tile.image.rgba[at..at + 4];
-                let index = (y as usize + py) * self.width + x as usize + px;
-                let rgb = u32::from(rgba[0]) << 16
-                    | u32::from(rgba[1]) << 8
-                    | u32::from(rgba[2]);
-                self.pixels[index] = compositing::blend(
-                    self.pixels[index],
-                    rgb,
-                    rgba[3],
-                    self.opacity.transparent(),
-                );
             }
         }
     }
@@ -474,59 +465,62 @@ impl Renderer {
         let (right, bottom) = self.content_end();
         let origin_x = left as i32 + image.placement.left;
         let origin_y = top as i32 + self.baseline - image.placement.top;
-        for gy in 0..image.placement.height as usize {
-            let py = origin_y + gy as i32;
-            if py < top as i32
-                || py >= (top + self.cell_height) as i32
-                || py >= bottom as i32
-            {
-                continue;
-            }
-            for gx in 0..image.placement.width as usize {
-                let px = origin_x + gx as i32;
-                if px < left as i32
-                    || px >= (left + columns * self.cell_width) as i32
-                    || px >= right as i32
-                {
-                    continue;
-                }
-                let i = gy * image.placement.width as usize + gx;
-                let dst =
-                    &mut self.pixels[py as usize * self.width + px as usize];
-                let (fg, alpha) = match image.content {
-                    ImageContent::Mask => (color, image.data[i]),
-                    ImageContent::Color => {
-                        let p = &image.data[i * 4..i * 4 + 4];
-                        (
-                            ((p[0] as u32) << 16)
-                                | ((p[1] as u32) << 8)
-                                | p[2] as u32,
-                            p[3],
-                        )
-                    }
-                    ImageContent::SubpixelMask => {
-                        if self.opacity.transparent() {
-                            let alpha = image.data[i * 4..i * 4 + 3]
-                                .iter()
-                                .copied()
-                                .max()
-                                .unwrap();
-                            *dst = self.coverage.blend(*dst, color, alpha);
-                            continue;
+        let x = origin_x.max(left as i32);
+        let y = origin_y.max(top as i32);
+        let right = (origin_x + image.placement.width as i32)
+            .min(right.min(left + columns * self.cell_width) as i32);
+        let bottom = (origin_y + image.placement.height as i32)
+            .min(bottom.min(top + self.cell_height) as i32);
+        if x >= right || y >= bottom {
+            return;
+        }
+        let len = (right - x) as usize;
+        let transparent = self.opacity.transparent();
+        for py in y..bottom {
+            let src = (py - origin_y) as usize * image.placement.width as usize
+                + (x - origin_x) as usize;
+            let dst = py as usize * self.width + x as usize;
+            let pixels = &mut self.pixels[dst..dst + len];
+            match image.content {
+                ImageContent::Mask => {
+                    let mask = &image.data[src..src + len];
+                    if transparent {
+                        for (p, &a) in pixels.iter_mut().zip(mask) {
+                            *p = self.coverage.blend(*p, color, a);
                         }
-                        *dst = blend_rgb(
-                            *dst,
-                            color,
-                            &image.data[i * 4..i * 4 + 3],
-                        );
-                        continue;
+                    } else {
+                        for (p, &a) in pixels.iter_mut().zip(mask) {
+                            *p = blend(*p, color, a);
+                        }
                     }
-                };
-                *dst = if self.opacity.transparent() {
-                    self.coverage.blend(*dst, fg, alpha)
-                } else {
-                    blend(*dst, fg, alpha)
-                };
+                }
+                ImageContent::Color => {
+                    let data = &image.data[src * 4..(src + len) * 4];
+                    for (p, rgba) in
+                        pixels.iter_mut().zip(data.as_chunks::<4>().0)
+                    {
+                        let rgb =
+                            u32::from_be_bytes([0, rgba[0], rgba[1], rgba[2]]);
+                        *p = if transparent {
+                            self.coverage.blend(*p, rgb, rgba[3])
+                        } else {
+                            blend(*p, rgb, rgba[3])
+                        };
+                    }
+                }
+                ImageContent::SubpixelMask => {
+                    let data = &image.data[src * 4..(src + len) * 4];
+                    for (p, mask) in
+                        pixels.iter_mut().zip(data.as_chunks::<4>().0)
+                    {
+                        *p = if transparent {
+                            let a = mask[0].max(mask[1]).max(mask[2]);
+                            self.coverage.blend(*p, color, a)
+                        } else {
+                            blend_rgb(*p, color, mask)
+                        };
+                    }
+                }
             }
         }
     }
@@ -627,7 +621,6 @@ mod tests {
             &|| true,
         )
         .unwrap();
-        renderer.invalidate();
         renderer.draw(&terminal, width, height, "");
         let image = &terminal.rendered_blocks[0].image;
         assert!(image.rgba.chunks_exact(4).any(|p| p[3] == 0));
@@ -641,7 +634,6 @@ mod tests {
             );
         }
         terminal.rendered_blocks.clear();
-        renderer.invalidate();
         renderer.draw(&terminal, width, height, "");
         assert_eq!(renderer.pixels, source);
     }
@@ -983,10 +975,34 @@ colors:
     }
 }
 
-fn cell_background(terminal: &Terminal, x: usize, y: usize) -> Option<u32> {
-    let style = terminal.cell_style(x, y);
-    let (_, bg) = terminal.colors(style);
-    (style.bg != crate::terminal::Color::Background
-        || bg != terminal.theme().background)
-        .then_some(bg)
+fn backgrounds(
+    terminal: &Terminal,
+    y: usize,
+    columns: std::ops::Range<usize>,
+    mut paint: impl FnMut(usize, usize, u32),
+) {
+    let mut start = columns.start;
+    let mut last = None;
+    let cells = terminal.rows[y].iter().enumerate();
+    for (x, cell) in cells.take(columns.end).skip(columns.start) {
+        let style = terminal.style_at(cell, x, y);
+        let bg = if style.inverse ^ terminal.reverse_video {
+            terminal.color(style.fg)
+        } else {
+            terminal.color(style.bg)
+        };
+        let color = (style.bg != crate::terminal::Color::Background
+            || bg != terminal.theme().background)
+            .then_some(bg);
+        if color != last {
+            if let Some(bg) = last {
+                paint(start, x - start, bg);
+            }
+            start = x;
+            last = color;
+        }
+    }
+    if let Some(bg) = last {
+        paint(start, columns.end - start, bg);
+    }
 }

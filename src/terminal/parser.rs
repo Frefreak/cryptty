@@ -1,6 +1,6 @@
 use vte::{Params, Perform};
 
-use super::{Cell, Style, Terminal};
+use super::{Cell, Span, Style, Terminal};
 
 #[derive(Default)]
 pub(super) struct Parser {
@@ -16,6 +16,15 @@ impl Parser {
         }
         // The graphics stream splits text immediately after every ESC.
         // Resume batching once a vte callback confirms ground state.
+        if self.utf8_remaining != 0
+            && !self.in_sequence
+            && let Some((tail, rest)) =
+                bytes.split_at_checked(self.utf8_remaining)
+            && tail.iter().all(|b| b & 0xc0 == 0x80)
+        {
+            self.advance(out, tail);
+            bytes = rest;
+        }
         if self.utf8_remaining != 0 {
             out.dispatched = false;
             self.advance(out, bytes);
@@ -33,16 +42,54 @@ impl Parser {
             self.in_sequence = false;
             bytes = &bytes[used..];
         }
+        // Bytes after a synchronized frame can start a partial repaint.
+        if !bytes.is_empty() && out.terminal.synchronized_update_complete() {
+            out.terminal.finish_synchronized_update();
+        }
         while !bytes.is_empty() {
-            let len = printable_prefix(bytes);
-            if len > 0 {
+            let ascii = printable_prefix(bytes);
+            let len = ascii.len();
+            // At the line limit the first character determines which
+            // capture limit was reached first.
+            if matches!(bytes.get(len), Some(0x80..))
+                && !out
+                    .terminal
+                    .command_output
+                    .at_line_limit(out.terminal.output_limits)
+            {
+                let end = memchr::memchr3(b'\r', b'\n', 0x1b, &bytes[len..])
+                    .map_or(bytes.len(), |n| len + n);
+                let Ok(text) = std::str::from_utf8(&bytes[..end]) else {
+                    break;
+                };
                 out.flush();
-                Buffered::write_ascii(out.terminal, &bytes[..len]);
+                let used = out.terminal.print_unicode(text);
+                if used < end {
+                    self.advance(out, &bytes[used..end]);
+                }
+                bytes = &bytes[end..];
+            } else if len > 0 {
+                out.flush();
+                Buffered::write_ascii(out.terminal, ascii);
                 bytes = &bytes[len..];
             }
-            match bytes.split_first() {
-                Some((&byte @ (b'\r' | b'\n'), rest)) => {
-                    out.execute(byte);
+            match bytes {
+                [b'\r', b'\n', rest @ ..] => {
+                    out.flush();
+                    let term = &mut *out.terminal;
+                    term.command_output.carriage_return = true;
+                    term.command_output.append("\n", term.output_limits);
+                    if matches!(rest, [b' '..=b'~', _, _, ..])
+                        && term.can_batch_lines()
+                    {
+                        bytes = term.scroll_lines(rest);
+                    } else {
+                        term.next_line();
+                        bytes = rest;
+                    }
+                }
+                [byte @ (b'\r' | b'\n'), rest @ ..] => {
+                    out.execute(*byte);
                     bytes = rest;
                 }
                 _ => break,
@@ -88,7 +135,7 @@ fn trailing_utf8(bytes: &[u8]) -> usize {
         })
 }
 
-fn printable_prefix(bytes: &[u8]) -> usize {
+pub(super) fn printable_prefix(bytes: &[u8]) -> &str {
     let mut start = 0;
     for chunk in bytes.as_chunks::<16>().0 {
         // Evaluate a whole vector before branching.
@@ -100,11 +147,15 @@ fn printable_prefix(bytes: &[u8]) -> usize {
         }
         start += 16;
     }
-    start
+    let end = start
         + bytes[start..]
             .iter()
             .take_while(|b| matches!(b, b' '..=b'~'))
-            .count()
+            .count();
+    // SAFETY: Both loops include only bytes in 0x20..=0x7e.
+    let prefix = &bytes[..end];
+    debug_assert!(prefix.is_ascii());
+    unsafe { std::str::from_utf8_unchecked(prefix) }
 }
 
 fn utf8_continuations(byte: u8) -> usize {
@@ -117,7 +168,11 @@ fn utf8_continuations(byte: u8) -> usize {
 }
 
 impl Perform for Terminal {
+    #[inline]
     fn print(&mut self, ch: char) {
+        if ('\u{80}'..='\u{9f}').contains(&ch) {
+            return self.execute(ch as u8);
+        }
         let ch = if self.charsets[self.active_charset] {
             graphics(ch)
         } else {
@@ -148,11 +203,7 @@ impl Perform for Terminal {
             b'\t' => self.tab(1, false),
             0x0e => self.active_charset = 1,
             0x0f => self.active_charset = 0,
-            0x85 => {
-                self.rows[self.cursor.1].wrapped = None;
-                self.cursor.0 = 0;
-                self.linefeed();
-            }
+            0x85 => self.next_line(),
             0x88 => self.tabs[self.cursor.0] = true,
             0x8d => self.reverse_index(),
             _ => (),
@@ -170,11 +221,7 @@ impl Perform for Terminal {
                 self.rows[self.cursor.1].wrapped = None;
                 self.linefeed();
             }
-            ([], b'E') => {
-                self.rows[self.cursor.1].wrapped = None;
-                self.cursor.0 = 0;
-                self.linefeed();
-            }
+            ([], b'E') => self.next_line(),
             ([], b'H') => self.tabs[self.cursor.0] = true,
             ([], b'M') => self.reverse_index(),
             ([], b'=') => self.application_keypad = true,
@@ -254,6 +301,66 @@ impl Perform for Terminal {
 }
 
 impl Terminal {
+    fn can_batch_lines(&self) -> bool {
+        self.cursor.1 == self.scroll_bottom
+            && self.scroll_top == 0
+            && self.scroll_bottom + 1 == self.rows.len()
+            && self.auto_wrap
+            && !self.insert_mode
+            && !self.charsets[self.active_charset]
+            && !self.command_output.recording()
+            && self.selection.is_none()
+            && self.graphics.positioned.is_empty()
+    }
+
+    // A CRLF at the bottom leaves a blank row. Scroll it together with
+    // complete ASCII lines that will stay on screen, then fill those rows.
+    fn scroll_lines<'a>(&mut self, mut bytes: &'a [u8]) -> &'a [u8] {
+        let cols = self.cols();
+        let bottom = self.scroll_bottom;
+        let mut lines = [("", false); 32];
+        let limit = bottom.min(lines.len());
+        let mut count = 0;
+        while count < limit {
+            let mut text = printable_prefix(bytes);
+            let Some(tail) = bytes[text.len()..].strip_prefix(b"\r\n") else {
+                break;
+            };
+            if text.is_empty() || text.len() > (limit - count) * cols {
+                break;
+            }
+            while !text.is_empty() {
+                let (part, rest) = text.split_at(text.len().min(cols));
+                lines[count] = (part, !rest.is_empty());
+                count += 1;
+                text = rest;
+            }
+            bytes = tail;
+        }
+        self.rows[bottom].wrapped = None;
+        self.cursor.0 = 0;
+        self.pending_wrap = false;
+        self.scroll_up(0, count + 1);
+        let rows = self.rows.range_mut(bottom - count..bottom);
+        for (row, &(text, wrapped)) in rows.zip(&lines[..count]) {
+            row.cells
+                .write_run(0, Span::ascii(text), self.style, &self.hyperlink)
+                .expect("a blank row accepts a run at column zero");
+            row.occupied = text.len();
+            row.wrapped = wrapped.then_some(cols);
+        }
+        if let Some((last, _)) = lines[..count].last() {
+            self.preceding = last.chars().next_back();
+        }
+        bytes
+    }
+
+    fn next_line(&mut self) {
+        self.rows[self.cursor.1].wrapped = None;
+        self.cursor.0 = 0;
+        self.linefeed();
+    }
+
     pub(super) fn tab(&mut self, count: usize, backwards: bool) {
         for _ in 0..count.min(self.cols()) {
             self.cursor.0 = if backwards {
@@ -330,15 +437,14 @@ impl<'a> Buffered<'a> {
         if self.len == 0 {
             return;
         }
-        Self::write_ascii(self.terminal, &self.ascii[..self.len]);
+        let text = std::str::from_utf8(&self.ascii[..self.len]).expect("ASCII");
+        Self::write_ascii(self.terminal, text);
         self.len = 0;
     }
 
-    fn write_ascii(terminal: &mut Terminal, bytes: &[u8]) {
-        terminal
-            .command_output
-            .append_ascii(bytes, terminal.output_limits);
-        terminal.print_ascii(bytes);
+    fn write_ascii(terminal: &mut Terminal, text: &str) {
+        terminal.command_output.append(text, terminal.output_limits);
+        terminal.print_ascii(text);
     }
 }
 
@@ -355,12 +461,14 @@ impl Perform for Buffered<'_> {
             if self.len == self.ascii.len() {
                 self.flush();
             }
+        } else if ('\u{80}'..='\u{9f}').contains(&ch) {
+            // vte prints a split C1 scalar but executes a complete one.
+            self.execute(ch as u8);
         } else {
             self.flush();
-            self.terminal.command_output.append(
-                ch.encode_utf8(&mut [0; 4]),
-                self.terminal.output_limits,
-            );
+            self.terminal
+                .command_output
+                .append_char(ch, self.terminal.output_limits);
             self.terminal.print(ch);
         }
     }
@@ -462,7 +570,10 @@ mod tests {
                 } else {
                     index
                 };
-                assert_eq!(printable_prefix(&bytes), expected);
+                assert_eq!(
+                    printable_prefix(&bytes).as_bytes(),
+                    &bytes[..expected]
+                );
             }
         }
     }

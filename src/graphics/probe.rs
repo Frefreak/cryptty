@@ -12,19 +12,20 @@ pub(super) fn write_sequence(
     bytes: &[u8],
     depth: usize,
 ) -> io::Result<()> {
-    let mut bytes = bytes.to_vec();
-    for _ in 0..depth {
-        let mut wrapped = b"\x1bPtmux;".to_vec();
-        for byte in bytes {
-            wrapped.push(byte);
-            if byte == 0x1b {
-                wrapped.push(byte);
-            }
-        }
-        wrapped.extend_from_slice(b"\x1b\\");
-        bytes = wrapped;
+    if depth == 0 {
+        return out.write_all(bytes);
     }
-    out.write_all(&bytes)
+    let mut wrapped = Vec::with_capacity(bytes.len() + 16);
+    wrapped.extend_from_slice(b"\x1bPtmux;");
+    let mut start = 0;
+    for end in memchr::memchr_iter(0x1b, bytes) {
+        wrapped.extend_from_slice(&bytes[start..=end]);
+        wrapped.push(0x1b);
+        start = end + 1;
+    }
+    wrapped.extend_from_slice(&bytes[start..]);
+    wrapped.extend_from_slice(b"\x1b\\");
+    write_sequence(out, &wrapped, depth - 1)
 }
 
 pub(super) fn detect(out: &mut impl Write) -> Result<usize> {

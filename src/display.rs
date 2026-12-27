@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ pub struct Display {
     automatic: bool,
     settings: config::Window,
     software_opacity: config::Opacity,
+    last_damage: Range<usize>,
     #[cfg(target_os = "linux")]
     blur: std::cell::OnceCell<Option<crate::wayland_blur::Blur>>,
 }
@@ -39,11 +41,7 @@ impl Display {
                     RendererChoice::Gpu { adapter } => adapter,
                     _ => None,
                 };
-                match Gpu::new(
-                    window.clone(),
-                    selected,
-                    settings.opengl_color_format,
-                ) {
+                match Gpu::with_settings(window.clone(), selected, settings) {
                     Ok(gpu) => Backend::Gpu(Box::new(gpu)),
                     Err(error) if choice == RendererChoice::Auto => {
                         eprintln!("Cryptty: GPU unavailable: {error:#}");
@@ -58,6 +56,7 @@ impl Display {
             automatic: choice == RendererChoice::Auto,
             settings,
             software_opacity: Default::default(),
+            last_damage: 0..0,
             #[cfg(target_os = "linux")]
             blur: std::cell::OnceCell::new(),
         };
@@ -195,13 +194,27 @@ impl Display {
             )
             .map_err(|e| anyhow::anyhow!("resize software surface: {e}"))?;
         renderer.set_opacity(self.software_opacity);
-        renderer.draw(terminal, size.width, size.height, preedit);
+        let damage = renderer.draw_with_damage(
+            terminal,
+            size.width,
+            size.height,
+            preedit,
+        );
         let mut buffer = surface
             .next_buffer()
             .map_err(|e| anyhow::anyhow!("acquire software buffer: {e}"))?;
+        let rows = rows_to_copy(
+            buffer.age(),
+            &damage,
+            &self.last_damage,
+            size.height as usize,
+        );
+        self.last_damage = damage;
         for (dst, src) in buffer
             .pixel_rows()
             .zip(renderer.pixels.chunks_exact(size.width as usize))
+            .skip(rows.start)
+            .take(rows.len())
         {
             for (dst, &src) in dst.iter_mut().zip(src) {
                 *dst = Pixel {
@@ -213,10 +226,36 @@ impl Display {
             }
         }
         window.pre_present_notify();
+        let rect =
+            NonZeroU32::new(rows.len() as u32).map(|height| softbuffer::Rect {
+                x: 0,
+                y: rows.start as u32,
+                width,
+                height,
+            });
         buffer
-            .present()
+            .present_with_damage(rect.as_slice())
             .map_err(|e| anyhow::anyhow!("present frame: {e}"))?;
         Ok(())
+    }
+}
+
+// A double-buffered surface also needs the intervening frame's changes.
+fn rows_to_copy(
+    age: u8,
+    current: &Range<usize>,
+    previous: &Range<usize>,
+    height: usize,
+) -> Range<usize> {
+    match age {
+        1 => current.clone(),
+        2 if previous.is_empty() => current.clone(),
+        2 if current.is_empty() => previous.start..previous.end.min(height),
+        2 => {
+            current.start.min(previous.start)
+                ..current.end.max(previous.end).min(height)
+        }
+        _ => 0..height,
     }
 }
 
@@ -229,4 +268,17 @@ fn software(window: Arc<Window>) -> Result<Backend> {
         .map_err(|e| anyhow::anyhow!("software surface: {e}"))?;
     eprintln!("Cryptty: software renderer");
     Ok(Backend::Software(surface))
+}
+
+#[test]
+fn copy_covers_intervening_damage_or_the_whole_unknown_buffer() {
+    let now = 12..20;
+    let last = 4..9;
+    assert_eq!(rows_to_copy(0, &now, &last, 24), 0..24);
+    assert_eq!(rows_to_copy(1, &now, &last, 24), 12..20);
+    assert_eq!(rows_to_copy(2, &now, &last, 24), 4..20);
+    assert_eq!(rows_to_copy(2, &last, &now, 16), 4..16);
+    assert_eq!(rows_to_copy(2, &(0..0), &now, 24), 12..20);
+    assert_eq!(rows_to_copy(2, &last, &(0..0), 24), 4..9);
+    assert_eq!(rows_to_copy(3, &now, &last, 24), 0..24);
 }

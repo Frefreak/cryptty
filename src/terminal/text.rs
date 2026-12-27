@@ -1,4 +1,4 @@
-use super::{Content, Style, Terminal, Underline};
+use super::{Cell, CellText, Content, Row, Style, Terminal, Underline};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
@@ -29,6 +29,38 @@ impl TextRange {
 pub struct Link {
     pub uri: String,
     pub range: TextRange,
+}
+
+impl Row {
+    fn append_text(&self, output: &mut String, start: usize, end: usize) {
+        let end = end.min(self.occupied);
+        if start >= end {
+            return;
+        }
+        if start == 0 && end == self.occupied {
+            output.push_str(self.cells.text(end));
+            return;
+        }
+        if let Some(bytes) = self.cells.ascii() {
+            output.push_str(
+                std::str::from_utf8(&bytes[start..end]).expect("ASCII run"),
+            );
+            return;
+        }
+        let cells = self.cells.read();
+        let continuation =
+            matches!(cells[start].content, Content::Continuation);
+        let start = start.saturating_sub(usize::from(continuation));
+        for cell in &cells[start..end] {
+            if let Content::Text { text } = &cell.content {
+                text.append_to(output);
+            }
+        }
+    }
+}
+
+fn url_separator(ch: char) -> bool {
+    ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>' | '"')
 }
 
 impl Terminal {
@@ -87,32 +119,47 @@ impl Terminal {
         )
     }
 
-    pub fn word_selection(&self, position: Position) -> TextRange {
-        let (first, last) = self.logical_rows(position.row);
-        let mut cells = Vec::new();
-        for y in first..=last {
-            let row = &self.rows[y];
-            for x in 0..row.wrapped.unwrap_or(row.len()) {
-                if let Content::Text { text } = &row[x].content {
-                    cells.push((
-                        Position { row: y, col: x },
-                        Position {
-                            row: y,
-                            col: x + text.columns(),
-                        },
-                        text,
-                    ));
-                }
-            }
+    fn glyph(&self, mut pos: Position) -> Option<(Position, &CellText)> {
+        let row = self.rows.get(pos.row)?;
+        if matches!(row.get(pos.col)?.content, Content::Continuation) {
+            pos.col = pos.col.checked_sub(1)?;
         }
-        let Some(index) = cells
-            .iter()
-            .position(|(start, end, _)| *start <= position && position < *end)
-        else {
+        if pos.col >= row.wrapped.unwrap_or(row.len()) {
+            return None;
+        }
+        match &row[pos.col].content {
+            Content::Text { text } => Some((pos, text)),
+            Content::Continuation => None,
+        }
+    }
+
+    fn before(&self, mut pos: Position) -> Option<(Position, &CellText)> {
+        while pos.col == 0 {
+            pos.row = pos.row.checked_sub(1)?;
+            pos.col = self.rows[pos.row].wrapped?;
+        }
+        pos.col = pos.col.checked_sub(1)?;
+        self.glyph(pos)
+    }
+
+    fn after(&self, mut end: Position) -> Option<(Position, &CellText)> {
+        while self
+            .rows
+            .get(end.row)?
+            .wrapped
+            .is_some_and(|n| end.col >= n)
+        {
+            end.row += 1;
+            end.col = 0;
+        }
+        self.glyph(end)
+    }
+
+    pub fn word_selection(&self, position: Position) -> TextRange {
+        let Some((mut start, text)) = self.glyph(position) else {
             return TextRange::between(position, position);
         };
-        let class = |i: usize| {
-            let ch = cells[i].2.base();
+        let class = |ch: char| {
             if ch.is_whitespace() {
                 0
             } else if ch.is_alphanumeric() || self.word_characters.contains(ch)
@@ -122,28 +169,45 @@ impl Terminal {
                 2
             }
         };
-        let mut start = index;
-        while start > 0 && class(start - 1) == class(index) {
-            start -= 1;
+        let target = class(text.base());
+        let mut end = Position {
+            col: start.col + text.columns(),
+            ..start
+        };
+        while let Some((pos, text)) = self.before(start)
+            && class(text.base()) == target
+        {
+            start = pos;
         }
-        let mut end = index + 1;
-        while end < cells.len() && class(end) == class(index) {
-            end += 1;
+        while let Some((pos, text)) = self.after(end)
+            && class(text.base()) == target
+        {
+            end = Position {
+                col: pos.col + text.columns(),
+                ..pos
+            };
         }
-        let text: String = cells[start..end]
-            .iter()
-            .flat_map(|(_, _, text)| text.chars())
-            .collect();
-        if text.char_indices().any(|(i, _)| supported_uri(&text[i..])) {
-            let suffix = text.len() - text.trim_end_matches("^C").len();
-            let boundary = end - suffix;
-            if index < boundary {
-                end = boundary;
-            } else {
-                start = boundary;
+        let mut range = TextRange { start, end };
+        if self.before(end).is_some_and(|(_, t)| t.base() == 'C') {
+            let word = self.selected_text(range);
+            let suffix = word.len() - word.trim_end_matches("^C").len();
+            if suffix > 0
+                && word.char_indices().any(|(i, _)| supported_uri(&word[i..]))
+            {
+                let mut boundary = end;
+                for _ in 0..suffix {
+                    boundary = self.before(boundary).unwrap().0;
+                }
+                if position < boundary {
+                    let (mut last, text) = self.before(boundary).unwrap();
+                    last.col += text.columns();
+                    range.end = last;
+                } else {
+                    range.start = boundary;
+                }
             }
         }
-        TextRange::between(cells[start].0, cells[end - 1].1)
+        range
     }
 
     pub fn selection_between(&self, a: Position, b: Position) -> TextRange {
@@ -171,8 +235,12 @@ impl Terminal {
     }
 
     pub fn cell_style(&self, x: usize, y: usize) -> Style {
+        self.style_at(&self.rows[y][x], x, y)
+    }
+
+    pub(crate) fn style_at(&self, cell: &Cell, x: usize, y: usize) -> Style {
         let position = Position { row: y, col: x };
-        let mut style = self.rows[y][x].style();
+        let mut style = cell.style();
         if self.selection.is_some_and(|r| r.contains(position)) {
             style.inverse = !style.inverse;
         }
@@ -184,8 +252,13 @@ impl Terminal {
 
     pub fn selected_text(&self, range: TextRange) -> String {
         let mut text = String::new();
-        for y in range.start.row..=range.end.row.min(self.rows.len() - 1) {
-            let row = &self.rows[y];
+        for (y, row) in self
+            .rows
+            .iter()
+            .enumerate()
+            .take(range.end.row.saturating_add(1))
+            .skip(range.start.row)
+        {
             let start = if y == range.start.row {
                 range.start.col
             } else {
@@ -198,31 +271,55 @@ impl Terminal {
             };
             let end = end.min(row.wrapped.unwrap_or(row.len()));
             let offset = text.len();
-            for x in start.min(row.len())..end {
-                match &row[x].content {
-                    Content::Text { text: cell, .. } => {
-                        text.extend(cell.chars());
-                    }
-                    Content::Continuation if x == start && x > 0 => {
-                        if let Content::Text { text: cell, .. } =
-                            &row[x - 1].content
-                        {
-                            text.extend(cell.chars());
-                        }
-                    }
-                    _ => (),
-                }
-            }
+            row.append_text(&mut text, start, end);
             if row.wrapped.is_none() && end == row.len() {
                 text.truncate(
                     offset + text[offset..].trim_end_matches(' ').len(),
                 );
+            } else {
+                let spaces = end.saturating_sub(start.max(row.occupied));
+                text.extend(std::iter::repeat_n(' ', spaces));
             }
             if y < range.end.row && row.wrapped.is_none() {
                 text.push('\n');
             }
         }
         text
+    }
+
+    fn matches_scheme(&self, start: Position, scheme: &str) -> bool {
+        let mut next = self.glyph(start);
+        for expected in scheme.chars() {
+            let Some((mut pos, text)) = next else {
+                return false;
+            };
+            if !text.base().eq_ignore_ascii_case(&expected) {
+                return false;
+            }
+            pos.col += text.columns();
+            next = self.after(pos);
+        }
+        true
+    }
+
+    // Keep the leftmost scheme in the hovered token, even across wraps.
+    fn scheme_candidate(&self, position: Position) -> Option<Position> {
+        let mut first = None;
+        let mut glyph = self.glyph(position);
+        while let Some((pos, text)) = glyph {
+            if url_separator(text.base()) {
+                break;
+            }
+            if matches!(text.base(), 'h' | 'H' | 'f' | 'F')
+                && SCHEMES
+                    .iter()
+                    .any(|scheme| self.matches_scheme(pos, scheme))
+            {
+                first = Some(pos);
+            }
+            glyph = self.before(pos);
+        }
+        first
     }
 
     pub fn link_at(&self, position: Position) -> Option<Link> {
@@ -258,15 +355,18 @@ impl Terminal {
                 },
             });
         }
-        let (first, last) = self.logical_rows(position.row);
+        let first = self.scheme_candidate(position)?;
         let mut text = String::new();
         let mut cells = Vec::new();
-        for y in first..=last {
-            let row = &self.rows[y];
-            for x in 0..row.wrapped.unwrap_or(row.len()) {
+        'rows: for (y, row) in self.rows.iter().enumerate().skip(first.row) {
+            let start = if y == first.row { first.col } else { 0 };
+            for x in start..row.wrapped.unwrap_or(row.len()) {
                 if let Content::Text { text: cell } = &row[x].content {
+                    if url_separator(cell.base()) {
+                        break 'rows;
+                    }
                     let start = text.len();
-                    text.extend(cell.chars());
+                    cell.append_to(&mut text);
                     cells.push((
                         start..text.len(),
                         Position { row: y, col: x },
@@ -276,6 +376,9 @@ impl Terminal {
                         },
                     ));
                 }
+            }
+            if row.wrapped.is_none() {
+                break;
             }
         }
         let hovered = cells
@@ -292,13 +395,7 @@ impl Terminal {
             .filter(|(i, _)| supported_uri(&text[*i..]))
         {
             let tail = &text[start..];
-            let end = tail
-                .find(|c: char| {
-                    c.is_whitespace()
-                        || c.is_control()
-                        || matches!(c, '<' | '>' | '"')
-                })
-                .unwrap_or(tail.len());
+            let end = tail.find(url_separator).unwrap_or(tail.len());
             let uri = trim_url(&tail[..end]);
             if uri.ends_with("://") {
                 continue;
@@ -325,8 +422,10 @@ impl Terminal {
     }
 }
 
+const SCHEMES: [&str; 3] = ["https://", "http://", "file://"];
+
 pub fn supported_uri(uri: &str) -> bool {
-    ["https://", "http://", "file://"].iter().any(|scheme| {
+    SCHEMES.iter().any(|scheme| {
         uri.get(..scheme.len())
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
     })

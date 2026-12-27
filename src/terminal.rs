@@ -10,6 +10,8 @@ mod osc;
 mod parser;
 mod reflow;
 mod sgr;
+mod storage;
+use storage::{Span, Storage};
 mod style;
 use style::CellStyle;
 #[cfg(test)]
@@ -108,6 +110,15 @@ impl CellText {
         std::iter::once(self.base()).chain(mark).chain(rest.chars())
     }
 
+    pub(crate) fn append_to(&self, text: &mut String) {
+        text.push(self.base());
+        match &self.0 {
+            Text::Inline { mark: Some(ch), .. } => text.push(*ch),
+            Text::Inline { mark: None, .. } => (),
+            Text::Multiple { marks, .. } => text.push_str(marks),
+        }
+    }
+
     fn push_combining(&mut self, ch: char) {
         match &mut self.0 {
             Text::Inline { base, wide, mark } => {
@@ -157,31 +168,54 @@ impl Cell {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Row {
-    cells: Vec<Cell>,
+    cells: Storage,
     cols: usize,
-    // occupied <= cells.len() <= cols. The suffix reads as `blank`.
+    // Only the occupied prefix is visible. The suffix reads as `blank`.
     occupied: usize,
-    blank: Cell,
+    blank: Option<Box<Cell>>,
     pub wrapped: Option<usize>,
 }
 
 impl Row {
     fn new(cols: usize, style: impl Into<CellStyle>) -> Self {
-        let blank = Cell::blank(style);
-        Self {
-            cells: Vec::new(),
+        let mut row = Self {
+            cells: Storage::Empty,
             cols,
             occupied: 0,
-            blank,
+            blank: None,
             wrapped: None,
+        };
+        row.set_blank(style.into());
+        row
+    }
+
+    fn blank(&self) -> &Cell {
+        Self::blank_cell(self.blank.as_deref())
+    }
+
+    fn blank_cell(cell: Option<&Cell>) -> &Cell {
+        static DEFAULT: std::sync::LazyLock<Cell> =
+            std::sync::LazyLock::new(|| Cell::blank(Style::default()));
+        cell.unwrap_or(&DEFAULT)
+    }
+
+    fn set_blank(&mut self, style: CellStyle) {
+        let colors = Style::from(style);
+        if colors.fg == Color::Foreground && colors.bg == Color::Background {
+            self.blank = None;
+        } else if let Some(cell) = &mut self.blank {
+            cell.style = style.erased();
+        } else {
+            self.blank = Some(Box::new(Cell::blank(style)));
         }
     }
 
     fn clear(&mut self, style: impl Into<CellStyle>) {
+        self.cells.truncate(0);
         self.occupied = 0;
-        self.blank = Cell::blank(style);
+        self.set_blank(style.into());
         self.wrapped = None;
     }
 
@@ -199,54 +233,55 @@ impl Row {
             return;
         }
         let clears_wrap = range.end == self.len();
-        if range.start > 0
-            && matches!(self[range.start].content, Content::Continuation)
-        {
-            range.start -= 1;
-        }
-        if matches!(
-            &self[range.end - 1].content,
-            Content::Text { text } if text.columns() == 2
-        ) {
-            range.end = (range.end + 1).min(self.len());
+        if range.start < self.occupied && self.cells.ascii().is_none() {
+            if range.start > 0
+                && matches!(self[range.start].content, Content::Continuation)
+            {
+                range.start -= 1;
+            }
+            if matches!(
+                &self[range.end - 1].content,
+                Content::Text { text } if text.columns() == 2
+            ) {
+                range.end = (range.end + 1).min(self.len());
+            }
         }
         if range.end == self.len() {
-            self.prepare(range.start, range.start);
+            if range.start > self.occupied {
+                self.prepare(range.start, range.start);
+            }
+            self.cells.truncate(range.start);
             self.occupied = range.start;
-            self.blank = Cell::blank(style);
+            self.set_blank(style);
         } else {
-            self.prepare(range.start, range.end);
-            self.occupied = self.occupied.max(range.end);
-            self.cells[range.clone()].fill(Cell::blank(style));
+            self.prepare(range.start, range.end)
+                .fill(Cell::blank(style));
         }
         if clears_wrap {
             self.wrapped = None;
         }
     }
 
+    // Fill any gap before the write and expose only the requested slice.
     #[inline(always)]
-    fn prepare(&mut self, start: usize, end: usize) {
+    fn prepare(&mut self, start: usize, end: usize) -> &mut [Cell] {
         debug_assert!(start <= end && end <= self.cols);
-        if end > self.cells.len() {
-            self.grow(end);
+        let cells = self.cells.edit();
+        if end > cells.len() {
+            let len = end.max((cells.len() * 2).max(8).min(self.cols));
+            cells.reserve_exact(len - cells.len());
+            cells.resize(len, Self::blank_cell(self.blank.as_deref()).clone());
         }
         if start > self.occupied {
-            self.cells[self.occupied..start].fill(self.blank.clone());
+            cells[self.occupied..start]
+                .fill(Self::blank_cell(self.blank.as_deref()).clone());
         }
+        self.occupied = self.occupied.max(end);
+        &mut cells[start..end]
     }
 
-    fn grow(&mut self, end: usize) {
-        assert!(end <= self.cols);
-        let len = end.max((self.cells.len() * 2).max(8).min(self.cols));
-        self.cells.reserve_exact(len - self.cells.len());
-        self.cells.resize(len, self.blank.clone());
-    }
-
-    #[inline(always)]
     fn set(&mut self, col: usize, cell: Cell) {
-        self.prepare(col, col + 1);
-        self.cells[col] = cell;
-        self.occupied = self.occupied.max(col + 1);
+        self.prepare(col, col + 1)[0] = cell;
     }
 
     #[inline(always)]
@@ -258,49 +293,36 @@ impl Row {
         style: &CellStyle,
         hyperlink: &Option<Arc<String>>,
     ) {
-        self.prepare(col, col + 1);
-        let cell = &mut self.cells[col];
+        let cells = self.prepare(col, col + 1 + usize::from(wide));
+        let cell = &mut cells[0];
         cell.content = Content::Text {
             text: CellText::new(ch, wide),
         };
         cell.style = *style;
         cell.hyperlink.clone_from(hyperlink);
-        self.occupied = self.occupied.max(col + 1);
-    }
-
-    #[inline(always)]
-    fn write_continuation(
-        &mut self,
-        col: usize,
-        style: &CellStyle,
-        hyperlink: &Option<Arc<String>>,
-    ) {
-        self.prepare(col, col + 1);
-        let cell = &mut self.cells[col];
-        cell.content = Content::Continuation;
-        cell.style = *style;
-        cell.hyperlink.clone_from(hyperlink);
-        self.occupied = self.occupied.max(col + 1);
+        if wide {
+            cells[1] = Cell {
+                content: Content::Continuation,
+                style: *style,
+                hyperlink: hyperlink.clone(),
+            };
+        }
     }
 
     fn cell_mut(&mut self, col: usize) -> &mut Cell {
         if col >= self.occupied {
             self.prepare(col + 1, col + 1);
-            self.occupied = col + 1;
         }
-        &mut self.cells[col]
+        &mut self.cells.edit()[col]
     }
 
     fn materialized_mut(&mut self) -> &mut [Cell] {
         self.prepare(self.len(), self.len());
-        self.occupied = self.len();
-        &mut self.cells
+        self.cells.edit()
     }
 
     fn fill(&mut self, cell: Cell) {
-        self.prepare(0, self.len());
-        self.cells.fill(cell);
-        self.occupied = self.len();
+        self.prepare(0, self.len()).fill(cell);
         self.wrapped = None;
     }
 
@@ -316,42 +338,68 @@ impl Row {
         (col < self.len()).then(|| &self[col])
     }
 
+    pub(crate) fn copy_columns(
+        &self,
+        start: usize,
+        len: usize,
+    ) -> Option<Self> {
+        let end = start.checked_add(len)?;
+        if end > self.cols {
+            return None;
+        }
+        if len == self.cols {
+            return Some(self.clone());
+        }
+        // A stale pane boundary can bisect a glyph in the frozen screen.
+        if [start, end].into_iter().any(|col| {
+            self.get(col)
+                .is_some_and(|c| matches!(c.content, Content::Continuation))
+        }) {
+            return None;
+        }
+        let occupied = len.min(self.occupied.saturating_sub(start));
+        let mut cells = Storage::Empty;
+        if occupied != 0 {
+            cells
+                .edit()
+                .extend_from_slice(&self.cells.read()[start..start + occupied]);
+        }
+        Some(Self {
+            cols: len,
+            cells,
+            occupied,
+            blank: self.blank.clone(),
+            wrapped: None,
+        })
+    }
+
+    pub(crate) fn matches_text(&self, source: &Self, col: usize) -> bool {
+        if col > source.cols || self.cols > source.cols - col {
+            return false;
+        }
+        // Implicit suffixes always contain spaces, including colored blanks.
+        let end = self.occupied.max(source.occupied.saturating_sub(col));
+        self.iter()
+            .take(end)
+            .zip(source.iter().skip(col))
+            .all(|(a, b)| a.content == b.content)
+    }
+
     /// Identifies the allocation. Empty rows may share a dangling pointer.
     pub fn storage_id(&self) -> usize {
-        self.cells.as_ptr() as usize
+        self.cells.id()
+    }
+
+    pub(crate) fn blinks(&self) -> bool {
+        self.cells.blinks(self.occupied)
     }
 
     pub fn iter(&self) -> RowIter<'_> {
         RowIter {
-            row: self,
+            cells: &self.cells.read()[..self.occupied],
+            blank: self.blank(),
             indices: 0..self.len(),
         }
-    }
-}
-
-impl Clone for Row {
-    fn clone(&self) -> Self {
-        Self {
-            cells: self.cells[..self.occupied].to_vec(),
-            cols: self.cols,
-            occupied: self.occupied,
-            blank: self.blank.clone(),
-            wrapped: self.wrapped,
-        }
-    }
-
-    fn clone_from(&mut self, source: &Self) {
-        self.cells.truncate(source.occupied);
-        for (target, source) in self.cells.iter_mut().zip(&source.cells) {
-            target.clone_from(source);
-        }
-        self.cells.extend_from_slice(
-            &source.cells[self.cells.len()..source.occupied],
-        );
-        self.cols = source.cols;
-        self.occupied = source.occupied;
-        self.blank.clone_from(&source.blank);
-        self.wrapped = source.wrapped;
     }
 }
 
@@ -361,8 +409,7 @@ impl PartialEq for Row {
             return false;
         }
         if self.occupied == other.occupied && self.blank == other.blank {
-            return self.cells[..self.occupied]
-                == other.cells[..other.occupied];
+            return self.cells.equal(&other.cells, self.occupied);
         }
         self.iter().eq(other.iter())
     }
@@ -376,9 +423,9 @@ impl std::ops::Index<usize> for Row {
     fn index(&self, col: usize) -> &Cell {
         assert!(col < self.len());
         if col < self.occupied {
-            &self.cells[col]
+            &self.cells.read()[col]
         } else {
-            &self.blank
+            self.blank()
         }
     }
 }
@@ -390,7 +437,8 @@ impl std::ops::IndexMut<usize> for Row {
 }
 
 pub struct RowIter<'a> {
-    row: &'a Row,
+    cells: &'a [Cell],
+    blank: &'a Cell,
     indices: std::ops::Range<usize>,
 }
 
@@ -398,7 +446,12 @@ impl<'a> Iterator for RowIter<'a> {
     type Item = &'a Cell;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.indices.next().map(|col| &self.row[col])
+        self.nth(0)
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        let col = self.indices.nth(n)?;
+        Some(self.cells.get(col).unwrap_or(self.blank))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -408,7 +461,8 @@ impl<'a> Iterator for RowIter<'a> {
 
 impl DoubleEndedIterator for RowIter<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.indices.next_back().map(|col| &self.row[col])
+        let col = self.indices.next_back()?;
+        Some(self.cells.get(col).unwrap_or(self.blank))
     }
 }
 
@@ -470,6 +524,12 @@ pub enum Effect {
     },
 }
 
+enum SynchronizedUpdate {
+    Idle,
+    Active(Instant),
+    Complete,
+}
+
 pub struct Terminal {
     pub preview_warning: Option<String>,
     pub(crate) preview_pane: Option<(Position, usize)>,
@@ -529,7 +589,7 @@ pub struct Terminal {
     hyperlink: Option<Arc<String>>,
     preceding: Option<char>,
     unknown_osc: BTreeMap<Option<u32>, u64>,
-    sync_deadline: Option<Instant>,
+    sync_update: SynchronizedUpdate,
 }
 
 impl Terminal {
@@ -538,13 +598,37 @@ impl Terminal {
     }
 
     pub fn with_theme(cols: usize, rows: usize, theme: Theme) -> Self {
-        let (cols, rows) = (cols.max(2), rows.max(1));
+        Self::blank_grid(cols.max(2), rows.max(1), theme)
+    }
+
+    // A captured pane can occupy just the last column of the parent.
+    pub(crate) fn for_capture(cols: usize, rows: usize) -> Option<Self> {
+        (cols != 0 && rows != 0)
+            .then(|| Self::blank_grid(cols, rows, Theme::default()))
+    }
+
+    fn blank_grid(cols: usize, rows: usize, theme: Theme) -> Self {
+        let palette = std::array::from_fn(|i| {
+            if i < 16 {
+                theme.palette[i]
+            } else {
+                indexed_color(i as u8)
+            }
+        });
+        let rows = vec![Row::new(cols, Style::default()); rows].into();
+        Self::from_screen(rows, theme, palette)
+    }
+
+    fn from_screen(
+        rows: VecDeque<Row>,
+        theme: Theme,
+        palette: [u32; 256],
+    ) -> Self {
+        let cols = rows[0].len();
         let style = CellStyle::from(Style::default());
-        let rows: VecDeque<_> =
-            (0..rows).map(|_| Row::new(cols, style)).collect();
         let inactive = InactiveScreen {
             graphics: Default::default(),
-            rows: rows.clone(),
+            rows: vec![Row::new(cols, style); rows.len()].into(),
             cursor: (0, 0),
             saved: SavedCursor::default(),
             pending_wrap: false,
@@ -563,13 +647,7 @@ impl Terminal {
                 .word_characters,
             theme,
             initial_theme: theme,
-            palette: std::array::from_fn(|i| {
-                if i < 16 {
-                    theme.palette[i]
-                } else {
-                    indexed_color(i as u8)
-                }
-            }),
+            palette,
             color_revision: 0,
             rows,
             history: VecDeque::new(),
@@ -598,7 +676,7 @@ impl Terminal {
             reverse_video: false,
             style,
             saved: SavedCursor::default(),
-            parser: Some(Box::default()),
+            parser: None,
             cancelling: false,
             replies: Vec::new(),
             dcs: None,
@@ -617,16 +695,14 @@ impl Terminal {
             hyperlink: None,
             preceding: None,
             unknown_osc: BTreeMap::new(),
-            sync_deadline: None,
+            sync_update: SynchronizedUpdate::Idle,
         }
     }
 
     /// A renderable copy of the visible screen, without parser or history state.
     pub fn visible_snapshot(&self) -> Self {
         let mut snapshot =
-            Self::with_theme(self.cols(), self.rows.len(), self.theme);
-        snapshot.rows = self.rows.clone();
-        snapshot.palette = self.palette;
+            Self::from_screen(self.rows.clone(), self.theme, self.palette);
         snapshot.color_revision = self.color_revision;
         snapshot.graphics = self.graphics.snapshot();
         snapshot.cell_pixels = self.cell_pixels;
@@ -713,11 +789,19 @@ impl Terminal {
     }
 
     pub fn synchronized_until(&self) -> Option<Instant> {
-        self.sync_deadline
+        match self.sync_update {
+            SynchronizedUpdate::Active(until) => Some(until),
+            _ => None,
+        }
+    }
+
+    /// The last input ended at a synchronized frame boundary.
+    pub fn synchronized_update_complete(&self) -> bool {
+        matches!(self.sync_update, SynchronizedUpdate::Complete)
     }
 
     pub fn finish_synchronized_update(&mut self) {
-        self.sync_deadline = None;
+        self.sync_update = SynchronizedUpdate::Idle;
     }
 
     pub fn reset_cursor_blink(&mut self) -> bool {
@@ -759,8 +843,7 @@ impl Terminal {
                 &mut self.inactive.pending_wrap,
                 &mut self.inactive.saved,
                 &mut self.inactive.graphics,
-                cols,
-                rows,
+                (cols, rows),
             );
         } else {
             reflow::resize_primary(
@@ -770,8 +853,7 @@ impl Terminal {
                 &mut self.pending_wrap,
                 &mut self.saved,
                 &mut self.graphics,
-                cols,
-                rows,
+                (cols, rows),
             );
             Self::resize_screen(
                 &mut self.inactive.rows,
@@ -788,8 +870,8 @@ impl Terminal {
         }
         let old_cols = self.tabs.len();
         self.tabs.resize(cols, false);
-        for col in old_cols..cols {
-            self.tabs[col] = col % 8 == 0;
+        for (col, stop) in self.tabs.iter_mut().enumerate().skip(old_cols) {
+            *stop = col % 8 == 0;
         }
         self.scroll_top = 0;
         self.scroll_bottom = rows - 1;
@@ -812,11 +894,16 @@ impl Terminal {
         }
         screen.resize_with(rows, || Row::new(cols, Style::default()));
         for row in screen {
-            if row.len() != cols {
-                row.wrapped = None;
+            if row.len() == cols {
+                continue;
+            }
+            row.wrapped = None;
+            if row.fits(cols) {
+                row.set_width(cols);
+                continue;
             }
             row.materialized_mut();
-            row.cells.resize(cols, blank.clone());
+            row.cells.edit().resize(cols, blank.clone());
             row.cols = cols;
             row.occupied = cols;
             Self::repair_row(row.materialized_mut());
@@ -825,13 +912,80 @@ impl Terminal {
         cursor.1 = cursor.1.min(rows - 1);
     }
 
+    // A fresh capture can place plain rows without parsing a cursor
+    // movement or feeding the same text twice to measure its width.
+    pub(crate) fn capture_row(
+        &mut self,
+        y: usize,
+        text: &str,
+    ) -> Option<usize> {
+        let width = self.cols();
+        let plain = self.parser.is_none() && self.rows[y].occupied == 0;
+        let row = &mut self.rows[y];
+        let span = if !plain {
+            None
+        } else if parser::printable_prefix(text.as_bytes()).len() == text.len()
+        {
+            Some(Span::ascii(text))
+        } else {
+            Span::prefix(text, width)
+        };
+        let columns = if let Some(span) =
+            span.filter(|span| span.byte_len() == text.len())
+        {
+            if span.cols > width {
+                return None;
+            }
+            if span.cols > 0 {
+                row.cells.write_run(0, span, self.style, &self.hyperlink)?;
+                row.occupied = span.cols;
+            }
+            span.cols
+        } else {
+            // Leave room for a wide glyph that crosses the pane edge.
+            let mut probe = Terminal::new(width + 2, 2);
+            let local = plain && !text.chars().any(char::is_control);
+            if local {
+                for ch in text.chars() {
+                    probe.put(ch);
+                }
+            } else {
+                probe.feed(text.as_bytes());
+            }
+            let (columns, line) = probe.cursor;
+            if line != 0 || columns > width {
+                return None;
+            }
+            // Controls can carry state into later rows. Complex glyphs
+            // alone need only the cells from the width probe.
+            if !local {
+                self.feed(format!("\x1b[{};1H", y + 1).as_bytes());
+                self.feed(text.as_bytes());
+                return Some(columns);
+            }
+            let mut cells = probe.rows.pop_front()?;
+            cells.set_width(row.cols);
+            *row = cells;
+            columns
+        };
+        if !text.is_empty() {
+            self.preceding = text.chars().next_back();
+        }
+        self.pending_wrap = columns == row.cols;
+        self.cursor = (columns - usize::from(self.pending_wrap), y);
+        Some(columns)
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         let selected = self.selection.map(|range| self.selected_text(range));
         if !bytes.is_empty() {
+            if self.synchronized_update_complete() {
+                self.finish_synchronized_update();
+            }
             self.hovered_link.clear();
         }
         // Detach the parser while it calls back into the terminal model.
-        let mut parser = self.parser.take().expect("parser outside feed");
+        let mut parser = self.parser.take().unwrap_or_default();
         let mut stream = std::mem::take(&mut self.image_stream);
         let mut performer = parser::Buffered::new(self);
         stream.feed(bytes, |event| match event {
@@ -885,14 +1039,23 @@ impl Terminal {
         }
     }
 
+    // The erased suffix has no glyphs or decorations. Its background
+    // already matches the frame clear color unless it is styled.
+    pub(crate) fn paint_columns(&self, y: usize) -> usize {
+        let row = &self.rows[y];
+        if self.selection.is_none()
+            && self.hovered_link.is_empty()
+            && !self.reverse_video
+            && row.blank.is_none()
+        {
+            row.occupied
+        } else {
+            row.len()
+        }
+    }
+
     pub fn has_blinking_text(&self) -> bool {
-        self.rows.iter().any(|row| {
-            row.cells[..row.occupied]
-                .iter()
-                .any(|cell| cell.style().blink != Blink::None)
-                || (row.occupied < row.len()
-                    && row.blank.style().blink != Blink::None)
-        })
+        self.rows.iter().any(Row::blinks)
     }
 
     pub fn text_visible(&self, style: Style) -> bool {
@@ -927,27 +1090,68 @@ impl Terminal {
         }
     }
 
-    fn print_ascii(&mut self, mut bytes: &[u8]) {
-        while let Some(&first) = bytes.first() {
+    fn print_unicode(&mut self, text: &str) -> usize {
+        if self.pending_wrap
+            || self.insert_mode
+            || self.charsets[self.active_charset]
+        {
+            return 0;
+        }
+        let mut used = 0;
+        while used < text.len() {
+            let (x, y) = self.cursor;
+            let row = &mut self.rows[y];
+            if x != row.occupied {
+                break;
+            }
+            let Some(span) = Span::prefix(&text[used..], row.cols - x) else {
+                break;
+            };
+            if row
+                .cells
+                .write_run(x, span, self.style, &self.hyperlink)
+                .is_none()
+            {
+                break;
+            }
+            row.occupied = x + span.cols;
+            self.pending_wrap = row.occupied == row.cols;
+            self.cursor.0 = row.occupied - usize::from(self.pending_wrap);
+            used += span.byte_len();
+            if used == text.len() || !self.auto_wrap {
+                break;
+            }
+            self.wrap_line();
+        }
+        if used > 0 {
+            let written = &text[..used];
+            self.preceding = written.chars().next_back();
+            self.command_output.append(written, self.output_limits);
+        }
+        used
+    }
+
+    fn print_ascii(&mut self, mut text: &str) {
+        while let Some(&first) = text.as_bytes().first() {
+            let bytes = text.as_bytes();
+            if self.pending_wrap && self.auto_wrap {
+                self.wrap_line();
+            }
             let (x, y) = self.cursor;
             if self.pending_wrap
                 || self.insert_mode
                 || self.charsets[self.active_charset]
-                || !matches!(
-                    &self.rows[y][x].content,
-                    Content::Text { text } if text.columns() == 1
-                )
             {
                 vte::Perform::print(self, char::from(first));
-                bytes = &bytes[1..];
+                text = &text[1..];
                 continue;
             }
             let end = (x + bytes.len()).min(self.cols());
             let row = &mut self.rows[y];
-            let end = if x >= row.occupied {
+            let end = if x >= row.occupied || row.cells.ascii().is_some() {
                 end
             } else {
-                row.cells[x..end.min(row.occupied)]
+                row.cells.read()[x..end.min(row.occupied)]
                     .iter()
                     .position(|cell| {
                         !matches!(
@@ -957,22 +1161,47 @@ impl Terminal {
                     })
                     .map_or(end, |offset| x + offset)
             };
-            row.prepare(x, end);
+            if end == x {
+                vte::Perform::print(self, char::from(first));
+                text = &text[1..];
+                continue;
+            }
             let len = end - x;
-            for (cell, &byte) in row.cells[x..end].iter_mut().zip(&bytes[..len])
-            {
-                cell.content = Content::Text {
-                    text: CellText::new(char::from(byte), false),
+            let compact =
+                if x == row.occupied || (x == 0 && end >= row.occupied) {
+                    row.cells
+                        .write_run(
+                            x,
+                            Span::ascii(&text[..len]),
+                            self.style,
+                            &self.hyperlink,
+                        )
+                        .is_some()
+                } else {
+                    row.cells.overwrite_ascii(
+                        x,
+                        &text[..len],
+                        self.style,
+                        &self.hyperlink,
+                    )
                 };
-                cell.style = self.style;
-                cell.hyperlink.clone_from(&self.hyperlink);
+            if !compact {
+                for (cell, &byte) in
+                    row.prepare(x, end).iter_mut().zip(&bytes[..len])
+                {
+                    cell.content = Content::Text {
+                        text: CellText::new(char::from(byte), false),
+                    };
+                    cell.style = self.style;
+                    cell.hyperlink.clone_from(&self.hyperlink);
+                }
             }
             row.occupied = row.occupied.max(end);
 
             self.pending_wrap = end == row.len();
             self.cursor.0 = end - usize::from(self.pending_wrap);
             self.preceding = Some(char::from(bytes[len - 1]));
-            bytes = &bytes[len..];
+            text = &text[len..];
         }
     }
 
@@ -988,9 +1217,6 @@ impl Terminal {
         {
             let row = &mut self.rows[y];
             row.write_text(x, ch, width == 2, &self.style, &self.hyperlink);
-            if width == 2 {
-                row.write_continuation(x + 1, &self.style, &self.hyperlink);
-            }
 
             self.cursor.0 += width;
             return;
@@ -1010,11 +1236,10 @@ impl Terminal {
             self.cursor.0 += 1;
             return;
         }
-        self.put_slow(ch);
+        self.put_slow(ch, width);
     }
 
-    fn put_slow(&mut self, ch: char) {
-        let width = ch.width().unwrap_or(0);
+    fn put_slow(&mut self, ch: char, width: usize) {
         if width == 0 {
             let (mut x, y) = self.cursor;
             if !self.pending_wrap {
@@ -1062,32 +1287,36 @@ impl Terminal {
         self.put_cell(cell, width, 0);
     }
 
+    fn wrap_line(&mut self) {
+        let end = if self.pending_wrap {
+            self.cols()
+        } else {
+            self.cursor.0
+        };
+        let row = self.cursor.1;
+        let wrapped_row = if row == self.scroll_bottom {
+            (row > self.scroll_top).then(|| row - 1)
+        } else {
+            Some(row)
+        };
+        self.cursor.0 = 0;
+        self.linefeed();
+        if let Some(row) = wrapped_row {
+            self.rows[row].wrapped = Some(end);
+        } else if !self.alternate
+            && row == 0
+            && let Some(row) = self.history.back_mut()
+        {
+            row.wrapped = Some(end);
+        }
+    }
+
     fn put_cell(&mut self, cell: Cell, width: usize, mut inserted: usize) {
         if self.pending_wrap || (width == 2 && self.cursor.0 + 1 == self.cols())
         {
             if self.auto_wrap {
                 inserted = 0;
-                let end = if self.pending_wrap {
-                    self.cols()
-                } else {
-                    self.cursor.0
-                };
-                let row = self.cursor.1;
-                let wrapped_row = if row == self.scroll_bottom {
-                    (row > self.scroll_top).then(|| row - 1)
-                } else {
-                    Some(row)
-                };
-                self.cursor.0 = 0;
-                self.linefeed();
-                if let Some(row) = wrapped_row {
-                    self.rows[row].wrapped = Some(end);
-                } else if !self.alternate
-                    && row == 0
-                    && let Some(row) = self.history.back_mut()
-                {
-                    row.wrapped = Some(end);
-                }
+                self.wrap_line();
             }
             self.pending_wrap = false;
         }
@@ -1110,7 +1339,14 @@ impl Terminal {
         }
         let row = &mut self.rows[y];
         if width == 2 {
-            row.write_continuation(x + 1, &cell.style, &cell.hyperlink);
+            row.set(
+                x + 1,
+                Cell {
+                    content: Content::Continuation,
+                    style: cell.style,
+                    hyperlink: cell.hyperlink.clone(),
+                },
+            );
         }
         row.set(x, cell);
 
@@ -1222,17 +1458,16 @@ impl Terminal {
         }
         for row in self.rows.range_mut(start..=self.scroll_bottom) {
             if top == 0 && !self.alternate {
-                let blank = if self.history.len() == reflow::HISTORY_LIMIT {
-                    let mut oldest = self.history.pop_front().unwrap();
-                    oldest.clear(self.style);
-                    oldest
-                } else {
-                    Row::new(row.len(), self.style)
-                };
-                self.history.push_back(std::mem::replace(row, blank));
-            } else {
-                row.clear(self.style);
+                row.cells.discard_expansion();
+                if self.history.len() < reflow::HISTORY_LIMIT {
+                    let blank = Row::new(row.cols, self.style);
+                    self.history.push_back(std::mem::replace(row, blank));
+                    continue;
+                }
+                let spare = self.history.pop_front().unwrap();
+                self.history.push_back(std::mem::replace(row, spare));
             }
+            row.clear(self.style);
         }
     }
 

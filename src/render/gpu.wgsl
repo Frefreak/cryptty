@@ -9,8 +9,19 @@ struct Viewport {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) color: vec4<f32>,
+    @location(1) @interpolate(flat) color: vec4<f32>,
     @location(2) @interpolate(flat) kind: u32,
+}
+
+override linear_color: bool = false;
+
+fn decode(color: vec4<f32>) -> vec4<f32> {
+    let linear = select(
+        pow((color.rgb + 0.055) / 1.055, vec3(2.4)),
+        color.rgb / 12.92,
+        color.rgb <= vec3(0.04045),
+    );
+    return vec4(linear, color.a);
 }
 
 @vertex
@@ -21,9 +32,8 @@ fn vertex(
     @location(2) color: vec4<f32>,
     @location(3) kind: u32,
 ) -> VertexOutput {
-    let corners = array<vec2<f32>, 6>(
-        vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
-        vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
+    let corners = array<vec2<f32>, 4>(
+        vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 1.0),
     );
     let corner = corners[index];
     let position = (rect.xy + corner * rect.zw) / viewport.size;
@@ -31,6 +41,9 @@ fn vertex(
     out.position = vec4(position.x * 2.0 - 1.0, 1.0 - position.y * 2.0, 0.0, 1.0);
     out.uv = uv.xy + corner * uv.zw;
     out.color = color;
+    if linear_color {
+        out.color = decode(color);
+    }
     out.kind = kind;
     return out;
 }
@@ -43,6 +56,9 @@ fn shade(in: VertexOutput, channel: u32) -> vec4<f32> {
     let texel = textureLoad(atlas, vec2<i32>(in.uv + offset), 0);
     if in.kind >= 2u {
         return texel;
+    }
+    if channel == 3u {
+        return vec4(in.color.rgb, max(max(texel.r, texel.g), texel.b));
     }
     return vec4(in.color.rgb, texel[channel]);
 }
@@ -60,15 +76,9 @@ fn shade(in: VertexOutput, channel: u32) -> vec4<f32> {
 
 // Blend transparent frames in linear light before encoding for the compositor.
 @fragment fn transparent(in: VertexOutput) -> @location(0) vec4<f32> {
-    var color = shade(in, 0u);
-    if in.kind == 1u {
-        let texel = textureLoad(atlas, vec2<i32>(in.uv), 0);
-        color.a = max(max(texel.r, texel.g), texel.b);
+    let color = shade(in, 3u);
+    if in.kind >= 2u {
+        return decode(color);
     }
-    let linear = select(
-        pow((color.rgb + 0.055) / 1.055, vec3(2.4)),
-        color.rgb / 12.92,
-        color.rgb <= vec3(0.04045),
-    );
-    return vec4(linear, color.a);
+    return color;
 }

@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use super::glyph_cache::GlyphCache;
 use crate::terminal::FontStyle;
 
@@ -14,6 +17,7 @@ pub(super) struct Glyph {
 pub(super) struct Atlas {
     pub texture: wgpu::Texture,
     glyphs: GlyphCache<Glyph>,
+    labels: HashMap<char, (Arc<Image>, Glyph)>,
     next: [u32; 2],
     row_height: u32,
 }
@@ -37,6 +41,7 @@ impl Atlas {
                 view_formats: &[],
             }),
             glyphs: Default::default(),
+            labels: HashMap::new(),
             next: [0, 0],
             row_height: 0,
         }
@@ -44,6 +49,7 @@ impl Atlas {
 
     pub fn clear(&mut self) {
         self.glyphs.clear();
+        self.labels.clear();
         self.next = [0, 0];
         self.row_height = 0;
     }
@@ -57,6 +63,28 @@ impl Atlas {
         if let Some(glyph) = self.glyphs.get(&key) {
             return Some(*glyph);
         }
+        let glyph = self.upload(queue, image)?;
+        self.glyphs.insert(key, glyph);
+        Some(glyph)
+    }
+
+    pub fn label(
+        &mut self,
+        queue: &wgpu::Queue,
+        ch: char,
+        image: &Arc<Image>,
+    ) -> Option<Glyph> {
+        if let Some((source, glyph)) = self.labels.get(&ch)
+            && Arc::ptr_eq(image, source)
+        {
+            return Some(*glyph);
+        }
+        let glyph = self.upload(queue, image)?;
+        self.labels.insert(ch, (image.clone(), glyph));
+        Some(glyph)
+    }
+
+    fn upload(&mut self, queue: &wgpu::Queue, image: &Image) -> Option<Glyph> {
         let width = image.placement.width;
         let height = image.placement.height;
         if width > SIZE || height > SIZE {
@@ -111,7 +139,6 @@ impl Atlas {
         );
         self.next[0] += width;
         self.row_height = self.row_height.max(height);
-        self.glyphs.insert(key, glyph);
         Some(glyph)
     }
 }

@@ -193,7 +193,7 @@ pub(in crate::rendered_text) fn occupied_width(row: &Row) -> usize {
             }
             _ => None,
         })
-        .last()
+        .next_back()
         .unwrap_or(0)
         .min(row.len())
 }

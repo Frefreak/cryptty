@@ -432,3 +432,25 @@ fn file_links_support_plain_wrapped_uris_and_osc8_targets() {
         assert_eq!(terminal.link_at(p(0, 3)).unwrap().uri, uri);
     }
 }
+
+#[test]
+fn automatic_links_cross_narrow_rows_and_stop_at_delimiters() {
+    let mut t = Terminal::new(3, 12);
+    t.feed("H file F<HTtPs://e.org/例> ok".as_bytes());
+    let link = t.link_at(p(3, 1)).unwrap();
+    assert_eq!(link.uri, "HTtPs://e.org/例");
+    assert_eq!(link.range.start, p(3, 0));
+    assert!(t.link_at(p(2, 1)).is_none());
+    assert_eq!(t.link_at(p(6, 0)), Some(link));
+}
+
+#[test]
+fn a_configured_interrupt_suffix_can_start_on_the_next_row() {
+    let mut t = Terminal::new(8, 4);
+    t.word_characters.push('^');
+    t.feed(b"https://exam.org^C^C");
+    let url = t.word_selection(p(0, 1));
+    assert_eq!(url.end, p(1, 8));
+    assert_eq!(t.selected_text(url), "https://exam.org");
+    assert_eq!(t.selected_text(t.word_selection(p(2, 1))), "^C^C");
+}

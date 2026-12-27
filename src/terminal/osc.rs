@@ -70,7 +70,7 @@ impl Terminal {
                     .collect();
             }
             4 => {
-                for pair in params[1..].chunks_exact(2) {
+                for pair in params[1..].as_chunks::<2>().0 {
                     let Some(index) = number(pair[0]).filter(|i| *i < 256)
                     else {
                         continue;
