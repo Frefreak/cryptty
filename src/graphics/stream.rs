@@ -52,28 +52,40 @@ impl Stream {
                     emit(Event::Text(&bytes[..1]));
                 }
                 State::String { osc } => {
-                    if byte == 0x1b {
-                        self.state = State::Escape;
-                    } else if matches!(byte, 0x18 | 0x1a) || (osc && byte == 7)
-                    {
-                        self.state = State::Ground;
-                    }
-                    emit(Event::Text(&bytes[..1]));
+                    let stop = bytes.iter().position(|&b| {
+                        matches!(b, 0x1b | 0x18 | 0x1a) || (osc && b == 7)
+                    });
+                    let Some(i) = stop else {
+                        emit(Event::Text(bytes));
+                        return;
+                    };
+                    self.state = if bytes[i] == 0x1b {
+                        State::Escape
+                    } else {
+                        State::Ground
+                    };
+                    emit(Event::Text(&bytes[..=i]));
+                    bytes = &bytes[i + 1..];
+                    continue;
                 }
-                State::Apc => match byte {
-                    0x1b => self.state = State::ApcEscape,
-                    0x18 | 0x1a => {
+                State::Apc => {
+                    let end = memchr::memchr3(0x1b, 0x18, 0x1a, bytes)
+                        .unwrap_or(bytes.len());
+                    let take = end.min(65536 - self.command.len());
+                    self.command.extend_from_slice(&bytes[..take]);
+                    self.overflow |= take < end;
+                    let Some((&stop, tail)) = bytes[end..].split_first() else {
+                        return;
+                    };
+                    if stop == 0x1b {
+                        self.state = State::ApcEscape;
+                    } else {
                         self.state = State::Ground;
-                        emit(Event::Text(&bytes[..1]));
+                        emit(Event::Text(&bytes[end..=end]));
                     }
-                    _ => {
-                        if self.command.len() < 65536 {
-                            self.command.push(byte);
-                        } else {
-                            self.overflow = true;
-                        }
-                    }
-                },
+                    bytes = tail;
+                    continue;
+                }
                 State::ApcEscape => {
                     emit(Event::Text(b"\x1b"));
                     if byte == b'\\' {

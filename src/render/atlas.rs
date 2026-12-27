@@ -1,5 +1,5 @@
+use super::glyph_cache::GlyphCache;
 use crate::terminal::FontStyle;
-use std::collections::HashMap;
 
 use swash::scale::image::{Content, Image};
 
@@ -13,7 +13,7 @@ pub(super) struct Glyph {
 
 pub(super) struct Atlas {
     pub texture: wgpu::Texture,
-    glyphs: HashMap<(char, FontStyle), Glyph>,
+    glyphs: GlyphCache<Glyph>,
     next: [u32; 2],
     row_height: u32,
 }
@@ -36,7 +36,7 @@ impl Atlas {
                     | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             }),
-            glyphs: HashMap::new(),
+            glyphs: Default::default(),
             next: [0, 0],
             row_height: 0,
         }
@@ -74,13 +74,17 @@ impl Atlas {
             origin: self.next,
             color: image.content == Content::Color,
         };
+        let expanded;
         let rgba = match image.content {
-            Content::Mask => image
-                .data
-                .iter()
-                .flat_map(|&a| [a, a, a, 255])
-                .collect::<Vec<_>>(),
-            Content::Color | Content::SubpixelMask => image.data.clone(),
+            Content::Mask => {
+                expanded = image
+                    .data
+                    .iter()
+                    .flat_map(|&a| [a, a, a, 255])
+                    .collect::<Vec<_>>();
+                &expanded
+            }
+            Content::Color | Content::SubpixelMask => &image.data,
         };
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -93,7 +97,7 @@ impl Atlas {
                 },
                 aspect: wgpu::TextureAspect::All,
             },
-            &rgba,
+            rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(width * 4),

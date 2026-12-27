@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use anyhow::Result;
 use swash::scale::image::{Content as ImageContent, Image};
 use unicode_width::UnicodeWidthChar;
@@ -20,6 +18,7 @@ mod compositing;
 mod decoration;
 mod document;
 mod generated;
+mod glyph_cache;
 mod glyph_fit;
 pub mod gpu;
 #[cfg(test)]
@@ -42,7 +41,8 @@ const CACHE_LIMIT: usize = 4096;
 
 pub struct Renderer {
     rasterizer: font::Rasterizer,
-    glyphs: HashMap<(char, FontStyle), Option<Image>>,
+    glyphs: glyph_cache::GlyphCache<Option<Image>>,
+    coverage: compositing::CoverageCache,
     padding: (usize, usize),
     pub cell_width: usize,
     pub cell_height: usize,
@@ -94,7 +94,8 @@ impl Renderer {
             cell_height: rasterizer.cell_height,
             baseline: rasterizer.baseline,
             rasterizer,
-            glyphs: HashMap::new(),
+            glyphs: Default::default(),
+            coverage: Default::default(),
             padding: (padding.0 as usize, padding.1 as usize),
             width: 0,
             height: 0,
@@ -192,13 +193,20 @@ impl Renderer {
         }
         let cursor = terminal.cursor_drawn().then_some(terminal.cursor);
         let preedit_row = (!preedit.is_empty()).then_some(terminal.cursor.1);
+        self.previous.truncate(terminal.rows.len());
         for (y, row) in terminal.rows.iter().enumerate() {
             let cursor_row = cursor.map(|c| c.1) == Some(y)
                 || self.old_cursor.map(|c| c.1) == Some(y)
                 || preedit_row == Some(y)
                 || self.old_preedit_row == Some(y);
-            if self.previous.get(y) == Some(row) && !cursor_row {
-                continue;
+            if let Some(previous) = self.previous.get_mut(y) {
+                if *previous != *row {
+                    previous.clone_from(row);
+                } else if !cursor_row {
+                    continue;
+                }
+            } else {
+                self.previous.push_back(row.clone());
             }
             self.draw_row(y, terminal);
         }
@@ -306,7 +314,6 @@ impl Renderer {
             }
         }
         self.old_vim_mode = terminal.vim_mode;
-        self.previous.clone_from(&terminal.rows);
         self.old_cursor = cursor;
         self.old_preedit_row = preedit_row;
     }
@@ -396,7 +403,7 @@ impl Renderer {
                     if text.chars().next() == Some(crate::graphics::MARKER) {
                         break;
                     }
-                    self.paint_char(ch, cell.style().font(), x, y, columns, fg);
+                    self.paint_char(ch, style.font(), x, y, columns, fg);
                 }
                 let (left, _) = self.cell_origin(x, y);
                 let underline = style
@@ -504,7 +511,7 @@ impl Renderer {
                                 .copied()
                                 .max()
                                 .unwrap();
-                            *dst = compositing::blend(*dst, color, alpha, true);
+                            *dst = self.coverage.blend(*dst, color, alpha);
                             continue;
                         }
                         *dst = blend_rgb(
@@ -515,19 +522,18 @@ impl Renderer {
                         continue;
                     }
                 };
-                *dst = compositing::blend(
-                    *dst,
-                    fg,
-                    alpha,
-                    self.opacity.transparent(),
-                );
+                *dst = if self.opacity.transparent() {
+                    self.coverage.blend(*dst, fg, alpha)
+                } else {
+                    blend(*dst, fg, alpha)
+                };
             }
         }
     }
 
     fn cache_glyph(&mut self, ch: char, font: FontStyle) {
         let key = (ch, font);
-        if !self.glyphs.contains_key(&key) {
+        if self.glyphs.get(&key).is_none() {
             if self.glyphs.len() >= CACHE_LIMIT {
                 self.glyphs.clear();
             }
@@ -664,7 +670,12 @@ mod tests {
                 },
             ] {
                 renderer.cache_glyph(ch, style);
-                let actual = renderer.glyphs[&(ch, style)].as_ref().unwrap();
+                let actual = renderer
+                    .glyphs
+                    .get(&(ch, style))
+                    .unwrap()
+                    .as_ref()
+                    .unwrap();
                 let expected = generated::rasterize(
                     ch,
                     renderer.cell_width,
@@ -843,7 +854,10 @@ mod tests {
                     );
                 }
                 for ch in "_gjpqy".chars() {
-                    let image = renderer.glyphs[&(ch, FontStyle::default())]
+                    let image = renderer
+                        .glyphs
+                        .get(&(ch, FontStyle::default()))
+                        .unwrap()
                         .as_ref()
                         .unwrap();
                     let stride = if image.content == ImageContent::Mask {

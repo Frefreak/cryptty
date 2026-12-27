@@ -127,7 +127,7 @@ impl Scene<'_> {
             return Some(());
         }
         self.renderer.cache_glyph(ch, font);
-        let Some(image) = self.renderer.glyphs[&(ch, font)].as_ref() else {
+        let Some(Some(image)) = self.renderer.glyphs.get(&(ch, font)) else {
             return Some(());
         };
         if image.placement.width == 0 || image.placement.height == 0 {
@@ -257,7 +257,7 @@ pub(super) fn build(
                 if text.chars().next() == Some(crate::graphics::MARKER) {
                     break;
                 }
-                scene.glyph(ch, cell.style().font(), (x, y), columns, fg)?;
+                scene.glyph(ch, style.font(), (x, y), columns, fg)?;
             }
             let (left, top) = scene.renderer.cell_origin(x, y);
             let underline = style

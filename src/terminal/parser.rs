@@ -6,9 +6,52 @@ use super::{Cell, Style, Terminal};
 pub(super) struct Parser {
     inner: vte::Parser<{ super::OSC_LIMIT }>,
     utf8_remaining: usize,
+    in_sequence: bool,
 }
 
 impl Parser {
+    pub(super) fn feed(&mut self, out: &mut Buffered<'_>, mut bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        // The graphics stream splits text immediately after every ESC.
+        // Resume batching once a vte callback confirms ground state.
+        if self.utf8_remaining != 0 {
+            out.dispatched = false;
+            self.advance(out, bytes);
+            self.in_sequence = bytes.last() == Some(&0x1b)
+                || (self.in_sequence && !out.dispatched);
+            return;
+        }
+        if self.in_sequence {
+            out.dispatched = false;
+            let used = self.inner.advance_until_terminated(out, bytes);
+            if !out.dispatched {
+                self.utf8_remaining = trailing_utf8(bytes);
+                return;
+            }
+            self.in_sequence = false;
+            bytes = &bytes[used..];
+        }
+        while !bytes.is_empty() {
+            let len = printable_prefix(bytes);
+            if len > 0 {
+                out.flush();
+                Buffered::write_ascii(out.terminal, &bytes[..len]);
+                bytes = &bytes[len..];
+            }
+            match bytes.split_first() {
+                Some((&byte @ (b'\r' | b'\n'), rest)) => {
+                    out.execute(byte);
+                    bytes = rest;
+                }
+                _ => break,
+            }
+        }
+        self.in_sequence = bytes.last() == Some(&0x1b);
+        self.advance(out, bytes);
+    }
+
     pub(super) fn advance<P: Perform>(
         &mut self,
         performer: &mut P,
@@ -29,16 +72,39 @@ impl Parser {
             return;
         }
         self.inner.advance(performer, bytes);
-        self.utf8_remaining = bytes
-            .iter()
-            .rev()
-            .take(4)
-            .enumerate()
-            .find(|(_, byte)| **byte & 0xc0 != 0x80)
-            .map_or(0, |(trailing, byte)| {
-                utf8_continuations(*byte).saturating_sub(trailing)
-            });
+        self.utf8_remaining = trailing_utf8(bytes);
     }
+}
+
+fn trailing_utf8(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .rev()
+        .take(4)
+        .enumerate()
+        .find(|(_, byte)| **byte & 0xc0 != 0x80)
+        .map_or(0, |(trailing, byte)| {
+            utf8_continuations(*byte).saturating_sub(trailing)
+        })
+}
+
+fn printable_prefix(bytes: &[u8]) -> usize {
+    let mut start = 0;
+    for chunk in bytes.as_chunks::<16>().0 {
+        // Evaluate a whole vector before branching.
+        if !chunk
+            .iter()
+            .fold(true, |ok, b| ok & (b' '..=b'~').contains(b))
+        {
+            break;
+        }
+        start += 16;
+    }
+    start
+        + bytes[start..]
+            .iter()
+            .take_while(|b| matches!(b, b' '..=b'~'))
+            .count()
 }
 
 fn utf8_continuations(byte: u8) -> usize {
@@ -246,6 +312,7 @@ pub(super) struct Buffered<'a> {
     pub(super) terminal: &'a mut Terminal,
     ascii: [u8; 256],
     len: usize,
+    dispatched: bool,
 }
 
 impl<'a> Buffered<'a> {
@@ -254,6 +321,7 @@ impl<'a> Buffered<'a> {
             terminal,
             ascii: [0; 256],
             len: 0,
+            dispatched: false,
         }
     }
 
@@ -262,16 +330,23 @@ impl<'a> Buffered<'a> {
         if self.len == 0 {
             return;
         }
-        let bytes = &self.ascii[..self.len];
-        self.terminal
-            .command_output
-            .append_ascii(bytes, self.terminal.output_limits);
-        self.terminal.print_ascii(bytes);
+        Self::write_ascii(self.terminal, &self.ascii[..self.len]);
         self.len = 0;
+    }
+
+    fn write_ascii(terminal: &mut Terminal, bytes: &[u8]) {
+        terminal
+            .command_output
+            .append_ascii(bytes, terminal.output_limits);
+        terminal.print_ascii(bytes);
     }
 }
 
 impl Perform for Buffered<'_> {
+    fn terminated(&self) -> bool {
+        self.dispatched
+    }
+
     #[inline(always)]
     fn print(&mut self, ch: char) {
         if (' '..='~').contains(&ch) {
@@ -292,6 +367,7 @@ impl Perform for Buffered<'_> {
 
     fn execute(&mut self, byte: u8) {
         self.flush();
+        self.dispatched |= matches!(byte, 0x18 | 0x1a);
         let capture = &mut self.terminal.command_output;
         match byte {
             b'\r' => capture.carriage_return = true,
@@ -305,6 +381,7 @@ impl Perform for Buffered<'_> {
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
         self.flush();
+        self.dispatched = true;
         if byte != b'\\' {
             self.terminal.command_output.unsupported();
         }
@@ -319,6 +396,7 @@ impl Perform for Buffered<'_> {
         action: char,
     ) {
         self.flush();
+        self.dispatched = true;
         if !matches!(action, 'm' | 'n' | 'c' | 'h' | 'l')
             && (intermediates, action) != (b" ", 'q')
         {
@@ -330,6 +408,7 @@ impl Perform for Buffered<'_> {
 
     fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
         self.flush();
+        self.dispatched = bell_terminated;
         self.terminal.osc_dispatch(params, bell_terminated);
     }
 
@@ -352,5 +431,39 @@ impl Perform for Buffered<'_> {
     fn unhook(&mut self) {
         self.flush();
         self.terminal.unhook();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_batching_resumes_after_string_and_cancellation() {
+        for prefix in [b"\x1b]0;title".as_slice(), b"\x1b]0;\xe4"] {
+            for end in [b'\x07', 0x18, 0x1a] {
+                let mut terminal = Terminal::new(80, 2);
+                terminal.feed(prefix);
+                terminal.feed(&[end, b'x', b'\r', b'\n']);
+                assert!(!terminal.parser.as_ref().unwrap().in_sequence);
+                assert_eq!(terminal.cursor, (0, 1));
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_batches_stop_at_the_first_control_or_non_ascii_byte() {
+        for index in 0..=48 {
+            for byte in 0..=255 {
+                let mut bytes = [b'a'; 49];
+                bytes[index] = byte;
+                let expected = if matches!(byte, b' '..=b'~') {
+                    49
+                } else {
+                    index
+                };
+                assert_eq!(printable_prefix(&bytes), expected);
+            }
+        }
     }
 }

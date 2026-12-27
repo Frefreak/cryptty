@@ -51,56 +51,79 @@ impl Default for Theme {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CellText {
-    base: Character,
-    // Keep optional string metadata out of every cell.
-    #[allow(clippy::box_collection)]
-    combining: Option<Box<String>>,
-}
+pub struct CellText(Text);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Character {
-    Narrow(char),
-    Wide(char),
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Text {
+    Inline {
+        base: char,
+        wide: bool,
+        mark: Option<char>,
+    },
+    // Keep string metadata out of ordinary cells.
+    #[allow(clippy::box_collection)]
+    Multiple {
+        base: char,
+        wide: bool,
+        marks: Box<String>,
+    },
 }
 
 impl CellText {
     fn new(base: char, wide: bool) -> Self {
-        Self {
-            base: if wide {
-                Character::Wide(base)
-            } else {
-                Character::Narrow(base)
-            },
-            combining: None,
-        }
+        Self(Text::Inline {
+            base,
+            wide,
+            mark: None,
+        })
     }
 
     fn base(&self) -> char {
-        match self.base {
-            Character::Narrow(ch) | Character::Wide(ch) => ch,
+        match self.0 {
+            Text::Inline { base, .. } | Text::Multiple { base, .. } => base,
+        }
+    }
+
+    fn make_wide(&mut self) {
+        match &mut self.0 {
+            Text::Inline { wide, .. } | Text::Multiple { wide, .. } => {
+                *wide = true
+            }
         }
     }
 
     pub fn columns(&self) -> usize {
-        match self.base {
-            Character::Narrow(_) => 1,
-            Character::Wide(_) => 2,
+        match self.0 {
+            Text::Inline { wide, .. } | Text::Multiple { wide, .. } => {
+                1 + usize::from(wide)
+            }
         }
     }
 
     pub fn chars(&self) -> impl Iterator<Item = char> + '_ {
-        std::iter::once(self.base())
-            .chain(self.combining.as_deref().map_or("", String::as_str).chars())
+        let (mark, rest) = match &self.0 {
+            Text::Inline { mark, .. } => (*mark, ""),
+            Text::Multiple { marks, .. } => (None, marks.as_str()),
+        };
+        std::iter::once(self.base()).chain(mark).chain(rest.chars())
     }
 
-    #[inline(never)]
     fn push_combining(&mut self, ch: char) {
-        let len = self.combining.as_ref().map_or(0, |text| text.len());
-        if self.base().len_utf8() + len < 64 {
-            self.combining
-                .get_or_insert_with(|| Box::new(String::new()))
-                .push(ch);
+        match &mut self.0 {
+            Text::Inline { base, wide, mark } => {
+                if let Some(first) = mark.replace(ch) {
+                    self.0 = Text::Multiple {
+                        base: *base,
+                        wide: *wide,
+                        marks: Box::new(String::from_iter([first, ch])),
+                    };
+                }
+            }
+            Text::Multiple { base, marks, .. } => {
+                if base.len_utf8() + marks.len() < 64 {
+                    marks.push(ch);
+                }
+            }
         }
     }
 }
@@ -137,7 +160,8 @@ impl Cell {
 #[derive(Debug)]
 pub struct Row {
     cells: Vec<Cell>,
-    // Only this prefix is visible; the suffix reads as `blank`.
+    cols: usize,
+    // occupied <= cells.len() <= cols. The suffix reads as `blank`.
     occupied: usize,
     blank: Cell,
     pub wrapped: Option<usize>,
@@ -147,7 +171,8 @@ impl Row {
     fn new(cols: usize, style: impl Into<CellStyle>) -> Self {
         let blank = Cell::blank(style);
         Self {
-            cells: vec![blank.clone(); cols],
+            cells: Vec::new(),
+            cols,
             occupied: 0,
             blank,
             wrapped: None,
@@ -186,11 +211,11 @@ impl Row {
             range.end = (range.end + 1).min(self.len());
         }
         if range.end == self.len() {
-            self.prepare(range.start);
+            self.prepare(range.start, range.start);
             self.occupied = range.start;
             self.blank = Cell::blank(style);
         } else {
-            self.prepare(range.end);
+            self.prepare(range.start, range.end);
             self.occupied = self.occupied.max(range.end);
             self.cells[range.clone()].fill(Cell::blank(style));
         }
@@ -200,15 +225,26 @@ impl Row {
     }
 
     #[inline(always)]
-    fn prepare(&mut self, col: usize) {
-        if col > self.occupied {
-            self.cells[self.occupied..col].fill(self.blank.clone());
+    fn prepare(&mut self, start: usize, end: usize) {
+        debug_assert!(start <= end && end <= self.cols);
+        if end > self.cells.len() {
+            self.grow(end);
         }
+        if start > self.occupied {
+            self.cells[self.occupied..start].fill(self.blank.clone());
+        }
+    }
+
+    fn grow(&mut self, end: usize) {
+        assert!(end <= self.cols);
+        let len = end.max((self.cells.len() * 2).max(8).min(self.cols));
+        self.cells.reserve_exact(len - self.cells.len());
+        self.cells.resize(len, self.blank.clone());
     }
 
     #[inline(always)]
     fn set(&mut self, col: usize, cell: Cell) {
-        self.prepare(col);
+        self.prepare(col, col + 1);
         self.cells[col] = cell;
         self.occupied = self.occupied.max(col + 1);
     }
@@ -222,7 +258,7 @@ impl Row {
         style: &CellStyle,
         hyperlink: &Option<Arc<String>>,
     ) {
-        self.prepare(col);
+        self.prepare(col, col + 1);
         let cell = &mut self.cells[col];
         cell.content = Content::Text {
             text: CellText::new(ch, wide),
@@ -239,7 +275,7 @@ impl Row {
         style: &CellStyle,
         hyperlink: &Option<Arc<String>>,
     ) {
-        self.prepare(col);
+        self.prepare(col, col + 1);
         let cell = &mut self.cells[col];
         cell.content = Content::Continuation;
         cell.style = *style;
@@ -249,37 +285,38 @@ impl Row {
 
     fn cell_mut(&mut self, col: usize) -> &mut Cell {
         if col >= self.occupied {
-            self.prepare(col + 1);
+            self.prepare(col + 1, col + 1);
             self.occupied = col + 1;
         }
         &mut self.cells[col]
     }
 
     fn materialized_mut(&mut self) -> &mut [Cell] {
-        self.prepare(self.len());
+        self.prepare(self.len(), self.len());
         self.occupied = self.len();
         &mut self.cells
     }
 
     fn fill(&mut self, cell: Cell) {
+        self.prepare(0, self.len());
         self.cells.fill(cell);
         self.occupied = self.len();
         self.wrapped = None;
     }
 
     pub fn len(&self) -> usize {
-        self.cells.len()
+        self.cols
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty()
+        self.cols == 0
     }
 
     pub fn get(&self, col: usize) -> Option<&Cell> {
         (col < self.len()).then(|| &self[col])
     }
 
-    /// Identifies the allocation, independently of its logical contents.
+    /// Identifies the allocation. Empty rows may share a dangling pointer.
     pub fn storage_id(&self) -> usize {
         self.cells.as_ptr() as usize
     }
@@ -294,10 +331,9 @@ impl Row {
 
 impl Clone for Row {
     fn clone(&self) -> Self {
-        let mut cells = self.cells[..self.occupied].to_vec();
-        cells.resize(self.len(), self.blank.clone());
         Self {
-            cells,
+            cells: self.cells[..self.occupied].to_vec(),
+            cols: self.cols,
             occupied: self.occupied,
             blank: self.blank.clone(),
             wrapped: self.wrapped,
@@ -312,7 +348,7 @@ impl Clone for Row {
         self.cells.extend_from_slice(
             &source.cells[self.cells.len()..source.occupied],
         );
-        self.cells.resize(source.len(), source.blank.clone());
+        self.cols = source.cols;
         self.occupied = source.occupied;
         self.blank.clone_from(&source.blank);
         self.wrapped = source.wrapped;
@@ -781,6 +817,7 @@ impl Terminal {
             }
             row.materialized_mut();
             row.cells.resize(cols, blank.clone());
+            row.cols = cols;
             row.occupied = cols;
             Self::repair_row(row.materialized_mut());
         }
@@ -800,14 +837,14 @@ impl Terminal {
         stream.feed(bytes, |event| match event {
             crate::graphics::stream::Event::Text(mut bytes) => {
                 while let Some(index) = memchr::memchr2(0x18, 0x1a, bytes) {
-                    parser.advance(&mut performer, &bytes[..index]);
+                    parser.feed(&mut performer, &bytes[..index]);
                     performer.flush();
                     performer.terminal.cancelling = true;
-                    parser.advance(&mut performer, &bytes[index..index + 1]);
+                    parser.feed(&mut performer, &bytes[index..index + 1]);
                     performer.terminal.cancelling = false;
                     bytes = &bytes[index + 1..];
                 }
-                parser.advance(&mut performer, bytes);
+                parser.feed(&mut performer, bytes);
             }
             crate::graphics::stream::Event::Graphics(command) => {
                 performer.flush();
@@ -896,7 +933,6 @@ impl Terminal {
             if self.pending_wrap
                 || self.insert_mode
                 || self.charsets[self.active_charset]
-                || x + 1 == self.cols()
                 || !matches!(
                     &self.rows[y][x].content,
                     Content::Text { text } if text.columns() == 1
@@ -906,7 +942,7 @@ impl Terminal {
                 bytes = &bytes[1..];
                 continue;
             }
-            let end = (x + bytes.len()).min(self.cols() - 1);
+            let end = (x + bytes.len()).min(self.cols());
             let row = &mut self.rows[y];
             let end = if x >= row.occupied {
                 end
@@ -921,7 +957,7 @@ impl Terminal {
                     })
                     .map_or(end, |offset| x + offset)
             };
-            row.prepare(x);
+            row.prepare(x, end);
             let len = end - x;
             for (cell, &byte) in row.cells[x..end].iter_mut().zip(&bytes[..len])
             {
@@ -933,7 +969,8 @@ impl Terminal {
             }
             row.occupied = row.occupied.max(end);
 
-            self.cursor.0 = end;
+            self.pending_wrap = end == row.len();
+            self.cursor.0 = end - usize::from(self.pending_wrap);
             self.preceding = Some(char::from(bytes[len - 1]));
             bytes = &bytes[len..];
         }
@@ -1000,7 +1037,7 @@ impl Terminal {
                     && cols >= 2
                     && (x + 1 < cols || self.auto_wrap)
                 {
-                    text.base = Character::Wide(text.base());
+                    text.make_wide();
                     let cell = std::mem::replace(
                         self.rows[y].cell_mut(x),
                         Cell::blank(self.style),
@@ -1194,7 +1231,7 @@ impl Terminal {
                 };
                 self.history.push_back(std::mem::replace(row, blank));
             } else {
-                row.fill(Cell::blank(self.style));
+                row.clear(self.style);
             }
         }
     }
@@ -1221,7 +1258,7 @@ impl Terminal {
         self.rotate_rows(top, count, false);
         self.rows[self.scroll_bottom].wrapped = None;
         for row in self.rows.range_mut(top..top + count) {
-            row.fill(Cell::blank(self.style));
+            row.clear(self.style);
         }
     }
 
@@ -1276,7 +1313,7 @@ impl Terminal {
                 .clear_visible(self.rows.len(), self.cell_pixels);
             self.pending_wrap = false;
             for row in &mut self.rows {
-                row.fill(Cell::blank(Style::default()));
+                row.clear(Style::default());
             }
         }
     }

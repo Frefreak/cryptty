@@ -10,6 +10,39 @@ pub(super) fn premultiply(rgb: u32, alpha: f32) -> u32 {
         | channel(0)
 }
 
+// Text runs repeatedly blend the same colors at a few coverage levels.
+pub(super) struct CoverageCache {
+    entries: Box<[Option<(u32, u32, u32)>; 256]>,
+}
+
+impl Default for CoverageCache {
+    fn default() -> Self {
+        Self {
+            entries: Box::new([None; 256]),
+        }
+    }
+}
+
+impl CoverageCache {
+    pub fn blend(&mut self, bg: u32, fg: u32, alpha: u8) -> u32 {
+        match alpha {
+            0 => bg,
+            255 => fg | 0xff000000,
+            _ => {
+                let entry = &mut self.entries[alpha as usize];
+                if let Some((dest, source, pixel)) = *entry
+                    && (dest, source) == (bg, fg)
+                {
+                    return pixel;
+                }
+                let pixel = blend(bg, fg, alpha, true);
+                *entry = Some((bg, fg, pixel));
+                pixel
+            }
+        }
+    }
+}
+
 pub(super) fn blend(bg: u32, fg: u32, alpha: u8, transparent: bool) -> u32 {
     if !transparent {
         return super::blend(bg, fg, alpha);
@@ -60,6 +93,20 @@ fn encode(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_coverage_matches_linear_blending_when_colors_change() {
+        let mut cache = CoverageCache::default();
+        for bg in [0, 0x80402010, 0xff000000, 0] {
+            for fg in [0, 0x123456, 0xffffff, 0] {
+                for a in 0..=255 {
+                    let expected = blend(bg, fg, a, true);
+                    assert_eq!(cache.blend(bg, fg, a), expected);
+                    assert_eq!(cache.blend(bg, fg, a), expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn coverage_preserves_foreground_and_premultiplied_alpha() {

@@ -277,14 +277,14 @@ fn row_snapshots_copy_logical_cells_across_widths_and_clears() {
             source.set(1, cell.clone());
             target.clone_from(&source);
             assert_eq!(target, source);
-            assert!(target.cells[2..].iter().all(|cell| {
+            assert!(target.iter().skip(2).all(|cell| {
                 cell.hyperlink.is_none()
                     && cell.content == Cell::blank(Style::default()).content
             }));
             source.clear(Style::default());
             target.clone_from(&source);
             assert_eq!(target, Row::new(source_width, Style::default()));
-            assert!(target.cells.iter().all(|cell| cell.hyperlink.is_none()));
+            assert!(target.iter().all(|cell| cell.hyperlink.is_none()));
         }
     }
 }
@@ -307,7 +307,10 @@ impl Terminal {
 
 #[test]
 fn buffered_parser_matches_direct_callbacks_at_every_chunk_boundary() {
-    let mut bytes = "a".repeat(600).into_bytes();
+    let mut bytes = b"\x1b]0;title\x07".to_vec();
+    bytes.extend_from_slice(&[b'a'; 600]);
+    bytes.extend_from_slice(b"\x1b[31\x1aafter\r\n\x1b]0;bad\x18plain");
+    bytes.extend_from_slice("e\u{301}\u{302}中\u{301}\u{302}".as_bytes());
     bytes.extend_from_slice(
         concat!(
             "\r\n中e\u{301}😀\rABCDE\x1b[2Dabc",

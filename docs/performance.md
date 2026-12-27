@@ -922,3 +922,76 @@ with existing warnings in unchanged code.
 
 [Raw measurements](benchmarks/2026-10-24-resources.json) contain build hashes,
 phase timings, memory totals, and focus/geometry observations.
+
+## Linux text and rendering throughput, 2026-12-27
+
+Compared the working tree with `d783492` on Linux. Both builds used the
+release profile. Run `cargo run --release --example throughput` with the
+same example on each checkout. The example feeds 8 KiB chunks into a
+120 × 40 terminal and warms each case with 11,520 records. Each case starts
+with fresh history. Rows grow on demand and retain storage through reuse,
+so a short line following sustained wide output can cost more.
+
+Medians of seven runs pinned to CPU 4, alternating which binary ran first.
+Throughput measures input bytes consumed by the terminal model.
+
+| Input | Before MB/s | After MB/s |
+| --- | ---: | ---: |
+| ASCII log | 204.85 | 396.68 |
+| Two characters per line | 74.73 | 112.85 |
+| Alternate screen | 176.26 | 620.56 |
+| Mixed line lengths | 232.50 | 392.90 |
+| Combining marks | 91.08 | 162.83 |
+| Long wrapped lines | 285.54 | 431.21 |
+| SGR colors | 180.85 | 313.45 |
+| Mixed Unicode | 163.91 | 192.99 |
+| Erase and overwrite | 168.00 | 263.04 |
+| OSC 8 links | 86.13 | 128.24 |
+| True color | 194.71 | 321.47 |
+
+The software renderer drew the same text at 14 pt. Full redraws invalidate
+the previous rows each frame. All three final pixel checksums matched
+across builds. Transparent text benefits from repeated colors at the same
+coverage levels. Changing both colors frequently reduces cache reuse.
+
+| Software rendering | Before µs/frame | After µs/frame |
+| --- | ---: | ---: |
+| Moving cursor | 26.11 | 13.49 |
+| Full redraw | 1120.22 | 816.00 |
+| Full redraw at 80% opacity | 11481.21 | 556.77 |
+
+### GPU window and PTY measurements
+
+Intel UHD Graphics 770, Vulkan Mailbox, 89 × 43 cells. Each binary ran in
+two fresh windows on CPUs 4, 6, 8 and 10. The first pass ran the original
+release, modified release, previously installed binary and newly trained
+PGO binary. The second reversed that order. The installed executable
+matched the previous local PGO artifact by SHA-256. Use the two release
+columns to isolate the source changes.
+
+In each window a raw-mode child waited one second and warmed up with
+20,000 log lines. It ran the eight cases below in order three times,
+reusing history. Each write block contained 512 records from the example.
+The block count was 18,000,000 divided by the larger of 8192 or the block
+length in bytes, rounded down. Timings ended on a cursor-position reply.
+Every sample returned row 43, column 1 with unchanged grid size.
+
+| Median MB/s | Original | Modified | Installed | New PGO |
+| --- | ---: | ---: | ---: | ---: |
+| ASCII log | 202.36 | 252.43 | 213.38 | 278.80 |
+| Short lines | 78.21 | 77.80 | 102.76 | 119.67 |
+| Wrapped lines | 248.76 | 313.34 | 230.19 | 318.38 |
+| SGR colors | 172.43 | 214.01 | 189.42 | 253.90 |
+| Mixed Unicode | 151.69 | 149.52 | 175.25 | 186.64 |
+| Erase and overwrite | 164.51 | 197.40 | 191.17 | 241.96 |
+| OSC 8 links | 82.59 | 109.51 | 95.81 | 119.13 |
+| True color | 184.81 | 214.94 | 195.19 | 254.87 |
+
+Release medians for short lines and mixed Unicode fell by 0.5% and 1.4%.
+Six samples per case leave small differences sensitive to scheduling.
+After each round the child timed 300 cursor queries. The median of the
+six per-round p50 values was 10.41 µs installed and 10.12 µs with new PGO.
+These timings cover PTY processing. Display presentation and physical
+input latency require separate measurements.
+
+[Window samples and binary hashes](benchmarks/2026-12-27-pty.json)
