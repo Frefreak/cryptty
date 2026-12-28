@@ -204,18 +204,30 @@ pub struct Connection {
     target: Vec<u8>,
 }
 
+pub struct Endpoint(PathBuf);
+
+impl Endpoint {
+    pub fn current(tty: &Path) -> Result<Option<Self>> {
+        Ok(focus(tty)?.socket.map(Self))
+    }
+
+    pub fn resolve(self) -> Result<Connection> {
+        let target = request(&self.0, b'I', &[], &[])?;
+        ensure!(!target.is_empty(), "Missing SSH session");
+        Ok(Connection {
+            socket: self.0,
+            target,
+        })
+    }
+}
+
 impl Connection {
     pub fn is_local(tty: &Path) -> bool {
         focus(tty).is_ok_and(|focus| focus.socket.is_none())
     }
 
     pub fn current(tty: &Path) -> Result<Option<Self>> {
-        let Some(socket) = focus(tty)?.socket else {
-            return Ok(None);
-        };
-        let target = request(&socket, b'I', &[], &[])?;
-        ensure!(!target.is_empty(), "Missing SSH session");
-        Ok(Some(Self { socket, target }))
+        Endpoint::current(tty)?.map(Endpoint::resolve).transpose()
     }
 
     pub fn pane_capture(&self) -> Result<Vec<String>> {

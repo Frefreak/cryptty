@@ -294,9 +294,15 @@ The remote files live in `~/.local/lib/cryptty/`. Both Linux binaries travel
 together so a second hop may use a different architecture. A declined
 installation leaves the destination unchanged.
 
-With an enhanced session in the foreground, press Ctrl+Shift+V to upload
-a clipboard image as PNG and paste its absolute path into the active
-application. Text takes precedence when the clipboard contains both.
+In an enhanced SSH session, press Ctrl+V with an image on the clipboard.
+Cryptty shows its dimensions and asks before uploading it as a PNG.
+Press Enter to upload and paste the absolute remote path, Esc to cancel,
+or Ctrl+V again to send the keystroke to the application. Changing SSH
+targets before upload cancels the transfer. With no clipboard image,
+Ctrl+V goes to the application as usual.
+
+Ctrl+Shift+V, Shift+Insert and middle-click prefer clipboard text. When
+they paste an image, they show the same confirmation prompt.
 Uploaded files belong to the login and are deleted on normal shell exit.
 Save a copy before disconnecting if a background job needs it later.
 

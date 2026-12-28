@@ -312,6 +312,7 @@ impl View {
             &self.preedit,
             progress,
         );
+        self.draw_image_prompt();
         let screen = match &self.preview {
             Some(render_toggle::Preview::Ready { screen, .. }) => {
                 screen.as_ref()
@@ -328,6 +329,7 @@ impl View {
             if cursor.is_some() { "" } else { &self.preedit },
             request_frame_callback || cursor.is_some(),
         )?;
+        self.image_prompt_presented();
         if progress < 1.0 {
             self.window.request_redraw();
         }
@@ -402,7 +404,7 @@ impl View {
                     self.terminal.focus_reporting,
                 ))?;
                 if !focused {
-                    self.interaction.image_paste = None;
+                    self.cancel_image_paste();
                     self.redraw.cancel_input();
                     self.modifiers = ModifiersState::empty();
                     self.preedit.clear();
@@ -428,7 +430,8 @@ impl View {
             WindowEvent::MouseWheel { delta, .. } if self.preview.is_some() => {
                 self.preview_wheel(delta);
             }
-            WindowEvent::Ime(_) if self.preview.is_some() => {}
+            WindowEvent::Ime(_)
+                if self.confirming_image() || self.preview.is_some() => {}
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer_moved(position.x, position.y)?;
             }
@@ -441,7 +444,7 @@ impl View {
                 if self.picker.is_some() || self.preview.is_some() => {}
             WindowEvent::MouseInput { state, button, .. } => {
                 if state.is_pressed() {
-                    self.interaction.image_paste = None;
+                    self.cancel_image_paste();
                 }
                 self.mouse_button(button, state)?;
                 self.refresh_pointer();
@@ -457,6 +460,7 @@ impl View {
                 self.window.request_redraw();
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
+                self.cancel_image_paste();
                 if let Some(picker) = &mut self.picker {
                     self.preedit.clear();
                     picker.type_text(&text);
@@ -492,9 +496,6 @@ impl View {
                 is_synthetic: false,
                 ..
             } => {
-                if event.state.is_pressed() {
-                    self.interaction.image_paste = None;
-                }
                 self.key_input(event)?;
             }
             _ => (),

@@ -149,6 +149,11 @@ impl State {
     }
 }
 
+fn ctrl_v(key: &Key, modifiers: ModifiersState) -> bool {
+    modifiers == ModifiersState::CONTROL
+        && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("v"))
+}
+
 impl View {
     pub(super) fn key_input(&mut self, event: KeyEvent) -> Result<()> {
         let pressed = event.state == ElementState::Pressed;
@@ -165,10 +170,16 @@ impl View {
             state: event.state,
             repeat: event.repeat,
         };
+        let image_prompt = self.confirming_image();
+        let forward_key = image_prompt
+            && pressed
+            && !event.repeat
+            && ctrl_v(&input_event.unmodified, modifiers);
         if self.keyboard_input.consume_modal_event(
             event.physical_key,
             event.state,
-            self.vim.is_some()
+            (image_prompt && !forward_key)
+                || self.vim.is_some()
                 || self.picker.is_some()
                 || self.preview.is_some(),
         ) {
@@ -187,6 +198,21 @@ impl View {
                     .keyboard_input
                     .bound_keys
                     .contains_key(&event.physical_key));
+        if image_prompt && !forward_key && !forwarded_release {
+            if pressed && !event.repeat {
+                match event.logical_key {
+                    Key::Named(NamedKey::Enter) if modifiers.is_empty() => {
+                        self.confirm_image_paste();
+                    }
+                    Key::Named(NamedKey::Escape) => self.cancel_image_paste(),
+                    _ => (),
+                }
+            }
+            return Ok(());
+        }
+        if pressed && !input::kitty::is_modifier(&event.logical_key) {
+            self.cancel_image_paste();
+        }
         if !forwarded_release
             && (self.preview_input(&input_event)
                 || self.picker_input(&input_event)
@@ -213,6 +239,18 @@ impl View {
             if cursor_changed {
                 self.window.request_redraw();
             }
+            return Ok(());
+        }
+        if pressed
+            && !event.repeat
+            && !forward_key
+            && self.preedit.is_empty()
+            && ctrl_v(&input_event.unmodified, modifiers)
+            && self.request_image_paste().is_ok()
+        {
+            self.keyboard_input
+                .consumed
+                .insert(event.physical_key, Consumed::OneShot);
             return Ok(());
         }
         if pressed {
@@ -244,7 +282,14 @@ impl View {
                         self.toggle_rendered_text()
                     }
                     input::Shortcut::ToggleRenderedText => (),
-                    input::Shortcut::Paste => self.paste(),
+                    input::Shortcut::Paste => {
+                        self.paste();
+                        if self.confirming_image() {
+                            self.keyboard_input
+                                .consumed
+                                .insert(event.physical_key, Consumed::OneShot);
+                        }
+                    }
                     input::Shortcut::CopyCommandOutput if !event.repeat => {
                         if self.tmux.request_command_output(&self.terminal) {
                             self.interaction.command_seat =
@@ -315,6 +360,23 @@ mod tests {
     use super::*;
     use cryptty::config::Config;
     use winit::keyboard::{KeyCode, KeyLocation};
+
+    #[test]
+    fn image_shortcut_requires_plain_ctrl_v() {
+        let ctrl = ModifiersState::CONTROL;
+        let key = Key::Character("v".into());
+        assert!(ctrl_v(&key, ctrl));
+        assert!(ctrl_v(&Key::Character("V".into()), ctrl));
+        assert!(!ctrl_v(&Key::Character("c".into()), ctrl));
+        for extra in [
+            ModifiersState::SHIFT,
+            ModifiersState::ALT,
+            ModifiersState::SUPER,
+        ] {
+            assert!(!ctrl_v(&key, ctrl | extra));
+        }
+        assert!(!ctrl_v(&key, ModifiersState::empty()));
+    }
 
     #[test]
     fn modal_repeats_stop_at_exit_but_preexisting_keys_keep_their_release() {

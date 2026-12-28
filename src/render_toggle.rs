@@ -181,7 +181,7 @@ impl View {
         }
     }
 
-    fn render_notice(&mut self, message: String) {
+    pub(super) fn render_notice(&mut self, message: String) {
         self.renderer.set_notice(Some(&message));
         self.notice = Some((message, Instant::now() + Duration::from_secs(3)));
         self.window.request_redraw();
