@@ -142,7 +142,10 @@ impl Terminal {
         self.glyph(pos)
     }
 
-    fn after(&self, mut end: Position) -> Option<(Position, &CellText)> {
+    pub(crate) fn after(
+        &self,
+        mut end: Position,
+    ) -> Option<(Position, &CellText)> {
         while self
             .rows
             .get(end.row)?

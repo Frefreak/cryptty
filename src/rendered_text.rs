@@ -196,6 +196,71 @@ mod tests {
     }
 
     #[test]
+    fn inline_dollars_preserve_surrounding_text_and_other_math() {
+        let mut t = Terminal::new(48, 3);
+        t.feed(r"取 $X$、\(Y\) 与 $x + y$。".as_bytes());
+        let found = formulas(&t);
+        let inputs: Vec<_> = found.iter().map(|f| f.input.as_str()).collect();
+        assert_eq!(inputs, ["X", "Y", "x + y"]);
+        assert!(found.iter().all(|f| f.style == MathStyle::Text));
+        let blocks = previews(&t, &Options::default());
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0].spans.len(), 1);
+        assert_eq!(blocks[0].spans[0], 3..6);
+    }
+
+    #[test]
+    fn inline_dollars_follow_soft_wraps_and_respect_escapes() {
+        let mut t = Terminal::new(8, 8);
+        t.feed(b"1234567$x + y$!\r\n\\$5 and $X$\r\n\\\\$a\\$b$");
+        let found = formulas(&t);
+        let inputs: Vec<_> = found.iter().map(|f| f.input.as_str()).collect();
+        assert_eq!(inputs, ["x + y", "X", r"a\$b"]);
+        assert_eq!(found[0].spans, [7..8, 0..6]);
+    }
+
+    #[test]
+    fn literal_dollars_can_touch_inline_math() {
+        let mut t = Terminal::new(8, 6);
+        t.feed(b"find . \\(\r\n123456\\$$X$ $a+\\$$");
+        let found = formulas(&t);
+        let inputs: Vec<_> = found.iter().map(|f| f.input.as_str()).collect();
+        assert_eq!(inputs, ["X", r"a+\$"]);
+    }
+
+    #[test]
+    fn matched_parentheses_keep_dollars_in_their_body() {
+        let mut t = Terminal::new(48, 3);
+        t.feed(br"\(\text{value $x$}\) then $y$");
+        let found = formulas(&t);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].input, r"\text{value $x$}");
+        assert_eq!(found[1].input, "y");
+    }
+
+    #[test]
+    fn inline_dollars_leave_prices_shell_text_and_unmatched_marks_alone() {
+        for text in [
+            "$5 and $10",
+            "$5-$10",
+            "echo $HOME $PATH",
+            "$HOME/$USER",
+            "${HOME}/${USER}",
+            "$(pwd)/$(date)",
+            r"\$x\$",
+            "$ x $",
+            "$ x$",
+            "$x $",
+            "$x\r\ny$",
+            "1234567$$x$$",
+        ] {
+            let mut t = Terminal::new(8, 4);
+            t.feed(text.as_bytes());
+            assert!(formulas(&t).is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
     fn soft_wrap_can_split_delimiters_but_a_blank_line_ends_inline_math() {
         let mut t = Terminal::new(8, 8);
         t.feed(b"1234567\\(x+123\\)\r\n\\(y\r\n\r\n+z\\)\r\n\\\\(a\\)");
@@ -203,6 +268,74 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].input, "x+123");
         assert_eq!(found[0].spans, [7..8, 0..8]);
+    }
+
+    #[test]
+    fn standalone_dollars_render_like_display_brackets() {
+        let expr = r"逻辑尺寸 = \frac{物理尺寸}{缩放倍率}";
+        let render_block = |open: &str, close: &str| {
+            let mut t = Terminal::new(64, 5);
+            let text = format!(
+                "前文\r\n   {open}  \r\n   {expr}\r\n   {close}\r\n后文"
+            );
+            t.feed(text.as_bytes());
+            let found = formulas(&t);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].style, MathStyle::Display);
+            assert_eq!(found[0].input.trim(), expr);
+            let blocks = previews(&t, &Options::default());
+            assert_eq!(blocks.len(), 1);
+            assert_eq!(blocks[0].origin, Position { row: 1, col: 3 });
+            assert_eq!(blocks[0].spans, [3..39, 3..39, 3..39]);
+            blocks
+        };
+        let dollars = render_block("$$", "$$");
+        let brackets = render_block(r"\[", r"\]");
+        assert!(dollars[0].image.rgba == brackets[0].image.rgba);
+    }
+
+    #[test]
+    fn double_dollars_require_two_standalone_lines() {
+        for text in [
+            "$$x$$",
+            "$$ x $$",
+            "$$\r\nx",
+            "echo $$\r\nx\r\n$$",
+            "$$\r\nx\r\n$$ extra",
+            "$$\r\nx\r\n\\]",
+            "\\[\r\nx\r\n$$",
+            "$$\r\n$$",
+            "$$\r\n   \r\n$$",
+            "12345678$$\r\nx\r\n$$",
+            "$$\r\nx\r\n      $$tail",
+        ] {
+            let mut t = Terminal::new(8, 6);
+            t.feed(text.as_bytes());
+            assert!(formulas(&t).is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn soft_wraps_can_split_double_dollars_or_their_padding() {
+        for width in 2..=10 {
+            let mut t = Terminal::new(width, 12);
+            t.feed(b"      $$  \r\nx\r\n        $$");
+            let found = formulas(&t);
+            assert_eq!(found.len(), 1, "width {width}");
+            assert_eq!(found[0].input.trim(), "x");
+            assert_eq!(found[0].style, MathStyle::Display);
+            assert!(found[0].spans.iter().all(|s| s.end <= width));
+        }
+    }
+
+    #[test]
+    fn consecutive_dollar_blocks_preserve_other_math() {
+        let mut t = Terminal::new(8, 12);
+        t.feed(b"\\(a\\)\r\n$$\r\nx+1234567\r\n$$\r\n$$\r\ny\r\n$$");
+        t.feed(b"\r\n\\[\r\nz\r\n\\]\r\n\\(b\\)");
+        let found = formulas(&t);
+        let inputs: Vec<_> = found.iter().map(|f| f.input.trim()).collect();
+        assert_eq!(inputs, ["a", "x+1234567", "y", "z", "b"]);
     }
 
     #[test]

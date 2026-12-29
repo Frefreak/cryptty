@@ -324,8 +324,16 @@ accent line. Press `q`, Esc or Ctrl+Shift+L to return to the live terminal.
 Output continues in the background. Resizing closes the preview.
 With no renderable content the shortcut leaves the terminal live.
 
-Use `\( … \)` within prose or put `\[` at the end of a line and `\]`
-at the start of a later line. Math stays inside its original cells.
+Use `\( … \)` or `$x + y$` within prose. With single dollars, keep the
+expression on one logical line with no space just inside either dollar
+sign. Terminal soft wraps are fine. Use `\$` for a literal dollar.
+To avoid matching prices and shell expansions, Cryptty treats a dollar
+before an ASCII letter, digit, `_`, `{` or `(` as a possible opener only.
+
+For display math, put `\[` at the end of a line and `\]` at the start of a
+later line, or put `$$` on its own line above and below the formula.
+Indentation and trailing spaces are fine. Math stays inside its original
+cells.
 
 Put each image or video on its own logical line. Use `@media(path)`
 in clients such as Codex that hide Markdown image paths. Markdown image
