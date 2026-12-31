@@ -233,6 +233,58 @@ fn colored_path_command_copies_whole_line_after_arbitrary_prefixes() {
 }
 
 #[test]
+fn colored_path_does_not_take_arguments_across_a_padded_blank_row() {
+    let path = "/home/test/src/app/notebooks";
+    for cols in [44, 89] {
+        let input = format!(
+            "\x1b[2m• \x1b[0;38;2;99;168;248m{path}\x1b[0m{}\
+             \x1b[2m  Worked for 3s • 12:05 AM\x1b[0m",
+            " ".repeat(2 * cols - 2 - path.len()),
+        );
+        let mut s = session(&input, cols, 4, Options::default());
+        assert_eq!(texts(&s), [path]);
+        let target = &s.targets[0];
+        assert_eq!(target.segments.len(), 1);
+        assert_eq!(target.segments[0].columns, path.len());
+        let key = target.label.chars().next().unwrap();
+        assert!(matches!(s.key(Key::Char(key)), Action::Copy(t) if t == path));
+    }
+}
+
+#[test]
+fn colored_command_can_wrap_at_a_space_after_a_long_executable() {
+    let path = "./tools/report-generator";
+    let input = format!("• \x1b[34m{path}\x1b[0m status");
+    let want = format!("{path} status");
+    for cols in [9, 13, path.len() + 3] {
+        let s = session(&input, cols, 6, Options::default());
+        assert_eq!(texts(&s), [want.as_str()]);
+    }
+}
+
+#[test]
+fn colored_command_can_span_a_zero_length_wrap() {
+    let mut screen = Terminal::new(16, 4);
+    screen.feed(b"\x1b[34m./bin/tool\x1b[0m \r\n\r\nstatus");
+    screen.rows[0].wrapped = Some(11);
+    screen.rows[1].wrapped = Some(0);
+    let s = Session::new(screen, vec![], &Options::default());
+    assert_eq!(texts(&s), ["./bin/tool status"]);
+}
+
+#[test]
+fn explicit_commands_keep_padding_between_arguments() {
+    for (prompt, arg) in [("$ ", "status"), ("", "--help")] {
+        let path = "./bin/tool";
+        let gap = " ".repeat(32 - prompt.len() - path.len());
+        let input = format!("{prompt}\x1b[34m{path}\x1b[0m{gap}{arg}");
+        let s = session(&input, 16, 4, Options::default());
+        let want = format!("{path}{gap}{arg}");
+        assert_eq!(texts(&s), [want.as_str()]);
+    }
+}
+
+#[test]
 fn command_color_evidence_requires_token_and_prefix_boundaries() {
     for (input, expected, accepted) in [
         (

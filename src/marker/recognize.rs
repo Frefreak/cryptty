@@ -411,7 +411,7 @@ fn highlighted_executable(
                 ch.is_whitespace() || matches!(ch, '|' | '<' | '>' | ';' | '&')
             })
             .unwrap_or(command.len());
-    let mut last_color = None;
+    let mut last = None;
     let glyphs = &line.glyphs;
     let first = glyphs.partition_point(|g| g.bytes.start < start);
     let end = glyphs.partition_point(|g| g.bytes.start < token_end);
@@ -420,15 +420,25 @@ fn highlighted_executable(
         if color == display.color(Color::Foreground) {
             return false;
         }
-        last_color = Some(color);
+        last = Some((glyph.position.row, color));
     }
-    last_color.is_some_and(|color| {
-        glyphs[end..]
-            .iter()
-            .take_while(|g| g.bytes.start < range.end)
-            .find(|g| !text[g.bytes.clone()].trim().is_empty())
-            .is_some_and(|glyph| display.color(glyph.style.fg) != color)
-    })
+    let Some((row, color)) = last else {
+        return false;
+    };
+    let rest = &glyphs[end..];
+    let Some(arg) = rest
+        .iter()
+        .take_while(|g| g.bytes.start < range.end)
+        .find(|g| !text[g.bytes.clone()].trim().is_empty())
+    else {
+        return false;
+    };
+    // A full row of padding separates unrelated text even on a soft wrap.
+    let blank_row = rest
+        .iter()
+        .take_while(|g| g.position.row < arg.position.row)
+        .any(|g| g.position.row > row);
+    !blank_row && display.color(arg.style.fg) != color
 }
 
 fn has_shell_operator(command: &str) -> bool {
