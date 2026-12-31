@@ -133,24 +133,25 @@ impl View {
         Ok(())
     }
 
-    pub(crate) fn confirming_image(&self) -> bool {
-        matches!(
-            self.interaction.image_paste,
-            Some(ImagePaste::Checking(_) | ImagePaste::Confirm { .. })
-        )
+    pub(crate) fn image_paste_active(&self) -> bool {
+        self.interaction.image_paste.is_some()
     }
 
-    fn dismiss_image_prompt(&mut self) {
+    pub(crate) fn uploading_image(&self) -> bool {
+        matches!(self.interaction.image_paste, Some(ImagePaste::Uploading(_)))
+    }
+
+    pub(crate) fn finish_image_paste(&mut self) {
+        let Some(paste) = self.interaction.image_paste.take() else {
+            return;
+        };
+        if matches!(paste, ImagePaste::Uploading(_)) {
+            self.window.reset_dead_keys();
+            self.window.set_ime_allowed(true);
+        }
         self.renderer
             .set_notice(self.notice.as_ref().map(|n| n.0.as_str()));
         self.window.request_redraw();
-    }
-
-    pub(crate) fn cancel_image_paste(&mut self) {
-        if self.confirming_image() {
-            self.dismiss_image_prompt();
-        }
-        self.interaction.image_paste = None;
     }
 
     pub(crate) fn image_prompt_presented(&mut self) {
@@ -173,9 +174,9 @@ impl View {
         else {
             return;
         };
-        self.dismiss_image_prompt();
         let image = snapshot.image;
         let Some(tty) = self.pty.tty_name() else {
+            self.render_notice("Image paste failed: missing TTY".into());
             return;
         };
         let (send, result) = mpsc::channel();
@@ -184,6 +185,9 @@ impl View {
             result,
             active: active.clone(),
         }));
+        self.preedit.clear();
+        self.window.set_ime_allowed(false);
+        self.window.request_redraw();
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let path = upload_image(&tty, &remote, image, &active);
@@ -195,7 +199,7 @@ impl View {
 
     pub(crate) fn refresh_image_paste(&mut self) {
         if let Err(error) = self.poll_image_paste() {
-            self.cancel_image_paste();
+            self.finish_image_paste();
             self.render_notice(format!("Image paste failed: {error}"));
         }
     }
@@ -218,12 +222,13 @@ impl View {
                     return Ok(());
                 };
                 let path = result?;
-                self.interaction.image_paste = None;
+                let bytes = input::paste(&path, self.terminal.bracketed_paste);
+                anyhow::ensure!(
+                    self.enqueue_input(bytes)?,
+                    "Input queue full, path not pasted"
+                );
                 self.clear_selection();
-                self.send_input(input::paste(
-                    &path,
-                    self.terminal.bracketed_paste,
-                ))?;
+                self.finish_image_paste();
             }
             _ => return Ok(()),
         }
@@ -243,7 +248,10 @@ impl View {
                     snapshot.image.width, snapshot.image.height
                 )));
             }
-            _ => (),
+            Some(ImagePaste::Uploading(_)) => self.renderer.set_notice(Some(
+                "Uploading PNG over SSH... Input locked  Esc: cancel paste",
+            )),
+            None => (),
         }
     }
 }
@@ -343,11 +351,12 @@ mod tests {
     #[test]
     fn dropping_upload_cancels_the_worker() {
         let active = Arc::new(AtomicBool::new(true));
-        let (_send, result) = mpsc::channel();
+        let (send, result) = mpsc::channel();
         drop(ImagePaste::Uploading(Upload {
             result,
             active: active.clone(),
         }));
         assert!(!active.load(Ordering::Relaxed));
+        assert!(send.send(Ok("/tmp/cryptty-late.png".into())).is_err());
     }
 }

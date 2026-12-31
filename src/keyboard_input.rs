@@ -154,6 +154,29 @@ fn ctrl_v(key: &Key, modifiers: ModifiersState) -> bool {
         && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("v"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageKey {
+    Consume,
+    Cancel,
+    Confirm,
+    Forward,
+}
+
+fn image_key(event: &KeyInput<'_>, uploading: bool) -> ImageKey {
+    if !event.state.is_pressed() || event.repeat {
+        return ImageKey::Consume;
+    }
+    match event.key {
+        Key::Named(NamedKey::Escape) => ImageKey::Cancel,
+        _ if uploading => ImageKey::Consume,
+        Key::Named(NamedKey::Enter) if event.modifiers.is_empty() => {
+            ImageKey::Confirm
+        }
+        _ if ctrl_v(&event.unmodified, event.modifiers) => ImageKey::Forward,
+        _ => ImageKey::Consume,
+    }
+}
+
 impl View {
     pub(super) fn key_input(&mut self, event: KeyEvent) -> Result<()> {
         let pressed = event.state == ElementState::Pressed;
@@ -170,15 +193,14 @@ impl View {
             state: event.state,
             repeat: event.repeat,
         };
-        let image_prompt = self.confirming_image();
-        let forward_key = image_prompt
-            && pressed
-            && !event.repeat
-            && ctrl_v(&input_event.unmodified, modifiers);
+        let paste_key = self
+            .image_paste_active()
+            .then(|| image_key(&input_event, self.uploading_image()));
+        let forward_key = paste_key == Some(ImageKey::Forward);
         if self.keyboard_input.consume_modal_event(
             event.physical_key,
             event.state,
-            (image_prompt && !forward_key)
+            (paste_key.is_some() && !forward_key)
                 || self.vim.is_some()
                 || self.picker.is_some()
                 || self.preview.is_some(),
@@ -198,20 +220,17 @@ impl View {
                     .keyboard_input
                     .bound_keys
                     .contains_key(&event.physical_key));
-        if image_prompt && !forward_key && !forwarded_release {
-            if pressed && !event.repeat {
-                match event.logical_key {
-                    Key::Named(NamedKey::Enter) if modifiers.is_empty() => {
-                        self.confirm_image_paste();
-                    }
-                    Key::Named(NamedKey::Escape) => self.cancel_image_paste(),
-                    _ => (),
+        if !forwarded_release && let Some(action) = paste_key {
+            match action {
+                ImageKey::Cancel | ImageKey::Forward => {
+                    self.finish_image_paste()
                 }
+                ImageKey::Confirm => self.confirm_image_paste(),
+                ImageKey::Consume => (),
             }
-            return Ok(());
-        }
-        if pressed && !input::kitty::is_modifier(&event.logical_key) {
-            self.cancel_image_paste();
+            if !forward_key {
+                return Ok(());
+            }
         }
         if !forwarded_release
             && (self.preview_input(&input_event)
@@ -284,7 +303,7 @@ impl View {
                     input::Shortcut::ToggleRenderedText => (),
                     input::Shortcut::Paste => {
                         self.paste();
-                        if self.confirming_image() {
+                        if self.image_paste_active() {
                             self.keyboard_input
                                 .consumed
                                 .insert(event.physical_key, Consumed::OneShot);
@@ -360,6 +379,68 @@ mod tests {
     use super::*;
     use cryptty::config::Config;
     use winit::keyboard::{KeyCode, KeyLocation};
+
+    fn key_press(key: &Key, modifiers: ModifiersState) -> KeyInput<'_> {
+        KeyInput {
+            key,
+            unmodified: key.clone(),
+            physical: PhysicalKey::Code(KeyCode::KeyV),
+            location: KeyLocation::Standard,
+            text: None,
+            modifiers,
+            locks: 0,
+            state: ElementState::Pressed,
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn upload_blocks_typing_paste_and_submit_but_allows_cancel() {
+        let plain = ModifiersState::empty();
+        let ctrl = ModifiersState::CONTROL;
+        for (key, mods, before, during) in [
+            (
+                Key::Character("x".into()),
+                plain,
+                ImageKey::Consume,
+                ImageKey::Consume,
+            ),
+            (
+                Key::Character("v".into()),
+                ctrl,
+                ImageKey::Forward,
+                ImageKey::Consume,
+            ),
+            (
+                Key::Character("V".into()),
+                ctrl | ModifiersState::SHIFT,
+                ImageKey::Consume,
+                ImageKey::Consume,
+            ),
+            (
+                Key::Named(NamedKey::Enter),
+                plain,
+                ImageKey::Confirm,
+                ImageKey::Consume,
+            ),
+            (
+                Key::Named(NamedKey::Escape),
+                plain,
+                ImageKey::Cancel,
+                ImageKey::Cancel,
+            ),
+        ] {
+            let mut event = key_press(&key, mods);
+            assert_eq!(image_key(&event, false), before);
+            assert_eq!(image_key(&event, true), during);
+            event.repeat = true;
+            assert_eq!(image_key(&event, true), ImageKey::Consume);
+            assert_eq!(image_key(&event, false), ImageKey::Consume);
+            event.repeat = false;
+            event.state = ElementState::Released;
+            assert_eq!(image_key(&event, true), ImageKey::Consume);
+        }
+    }
 
     #[test]
     fn image_shortcut_requires_plain_ctrl_v() {

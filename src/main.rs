@@ -211,12 +211,17 @@ impl App {
 
 impl View {
     fn send_input(&mut self, bytes: Vec<u8>) -> Result<()> {
-        if !self.pty.write(bytes)? {
+        self.enqueue_input(bytes).map(drop)
+    }
+
+    fn enqueue_input(&mut self, bytes: Vec<u8>) -> Result<bool> {
+        let accepted = self.pty.write(bytes)?;
+        if !accepted {
             self.backlog_full = true;
             self.update_title();
             eprintln!("Cryptty: input backlog full; input rejected");
         }
-        Ok(())
+        Ok(accepted)
     }
 
     fn update_title(&mut self) {
@@ -404,7 +409,7 @@ impl View {
                     self.terminal.focus_reporting,
                 ))?;
                 if !focused {
-                    self.cancel_image_paste();
+                    self.finish_image_paste();
                     self.redraw.cancel_input();
                     self.modifiers = ModifiersState::empty();
                     self.preedit.clear();
@@ -431,7 +436,7 @@ impl View {
                 self.preview_wheel(delta);
             }
             WindowEvent::Ime(_)
-                if self.confirming_image() || self.preview.is_some() => {}
+                if self.image_paste_active() || self.preview.is_some() => {}
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer_moved(position.x, position.y)?;
             }
@@ -441,10 +446,12 @@ impl View {
                 ..
             }
             | WindowEvent::MouseWheel { .. }
-                if self.picker.is_some() || self.preview.is_some() => {}
+                if self.picker.is_some()
+                    || self.preview.is_some()
+                    || self.uploading_image() => {}
             WindowEvent::MouseInput { state, button, .. } => {
                 if state.is_pressed() {
-                    self.cancel_image_paste();
+                    self.finish_image_paste();
                 }
                 self.mouse_button(button, state)?;
                 self.refresh_pointer();
@@ -460,7 +467,6 @@ impl View {
                 self.window.request_redraw();
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
-                self.cancel_image_paste();
                 if let Some(picker) = &mut self.picker {
                     self.preedit.clear();
                     picker.type_text(&text);

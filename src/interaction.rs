@@ -513,7 +513,10 @@ impl View {
         self.interaction.pointer = (x, y);
         self.interaction.pointer_inside = true;
         self.refresh_pointer();
-        if self.vim.is_some() || self.picker.is_some() || self.preview.is_some()
+        if self.vim.is_some()
+            || self.picker.is_some()
+            || self.preview.is_some()
+            || self.uploading_image()
         {
             return Ok(());
         }

@@ -301,6 +301,12 @@ or Ctrl+V again to send the keystroke to the application. Changing SSH
 targets before upload cancels the transfer. With no clipboard image,
 Ctrl+V goes to the application as usual.
 
+After confirmation, an upload notice stays visible until the path is
+queued for the terminal. Cryptty discards new keystrokes, input method
+text, clicks and scrolling during the upload. Esc or loss of focus
+cancels the paste. A file already in transit may still reach the host.
+Input resumes on success, cancellation or failure.
+
 Ctrl+Shift+V, Shift+Insert and middle-click prefer clipboard text. When
 they paste an image, they show the same confirmation prompt.
 Uploaded files belong to the login and are deleted on normal shell exit.
