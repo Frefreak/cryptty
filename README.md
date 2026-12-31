@@ -746,3 +746,21 @@ Label background opacity defaults to `0.8`, and indicator opacity to `0.85`.
 Both opacity values accept `0.0` (transparent) to `1.0`
 (opaque). Label text retains full opacity. Press `Ctrl+Shift+R` to reload,
 then reopen marker mode. Color changes require no rebuild.
+
+### Local marker samples
+
+Press `Ctrl+Shift+F12` (action `CaptureSample`) to freeze the visible grid,
+including all visible panes. Review it before saving. Up and Down select a
+row, Space toggles its mask, and Tab hides or shows the instructions.
+Some credential assignments and private key blocks are masked automatically.
+Check the whole screen for anything else you want to exclude.
+
+Enter saves a plaintext JSON file under
+`~/.local/share/cryptty/marker-samples/`. Esc or resizing cancels the preview.
+The directory and files are private to the user. Identical samples are
+deduplicated. No sample is uploaded.
+
+Each row stores styled text runs with zero-based column offsets, cell widths,
+RGB colors, bold, italic, underline and link flags. The wrapped field gives
+the soft wrap column or null. Masked rows are null. Hidden text, hyperlink
+destinations, images and scrollback are omitted.

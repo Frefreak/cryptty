@@ -16,6 +16,7 @@ pub(super) enum Mode {
         deadline: Instant,
         kind: Kind,
     },
+    Capture(Box<crate::capture::Preview>),
     Active(Box<Session>),
     Marker(Box<cryptty::marker::Session>),
 }
@@ -49,6 +50,7 @@ impl Mode {
                     Action::Stay
                 }
             }
+            Self::Capture(_) => Action::Stay,
             Self::Active(session) => session.key(key, Instant::now()),
             Self::Marker(session) => session.key(key),
         };
@@ -58,6 +60,7 @@ impl Mode {
     pub fn screen(&self) -> &Terminal {
         match self {
             Self::Loading { screen, .. } => screen,
+            Self::Capture(preview) => &preview.screen,
             Self::Active(session) => &session.screen,
             Self::Marker(session) => &session.screen,
         }
@@ -70,6 +73,7 @@ impl Mode {
                 Kind::Marker => "MARK — preparing".into(),
                 Kind::Media => "MEDIA — preparing".into(),
             },
+            Self::Capture(preview) => preview.status(),
             Self::Active(session) => session.status(),
             Self::Marker(session) => session.status(),
         }
@@ -78,7 +82,7 @@ impl Mode {
     pub fn deadline(&self) -> Option<Instant> {
         match self {
             Self::Loading { deadline, .. } => Some(*deadline),
-            Self::Active(_) | Self::Marker(_) => None,
+            Self::Active(_) | Self::Marker(_) | Self::Capture(_) => None,
         }
     }
 }
@@ -124,6 +128,9 @@ fn mode_key(input: &KeyInput<'_>) -> Option<Key> {
 
 impl View {
     pub(super) fn vim_input(&mut self, input: &KeyInput<'_>) -> bool {
+        if self.capture_input(input) {
+            return true;
+        }
         let marker = self
             .keyboard
             .enters_marker(&input.unmodified, input.modifiers);
@@ -181,7 +188,7 @@ impl View {
         true
     }
 
-    fn enter_mode(&mut self, kind: Kind) {
+    pub(super) fn freeze_screen(&mut self) -> Terminal {
         self.renderer.set_link_tooltip(None, (0, 0));
         self.interaction.reset_buttons();
         self.clear_selection();
@@ -190,6 +197,11 @@ impl View {
         let mut screen = self.terminal.visible_snapshot();
         screen.cursor_visible = false;
         screen.vim_mode = true;
+        screen
+    }
+
+    fn enter_mode(&mut self, kind: Kind) {
+        let screen = self.freeze_screen();
         self.vim = Some(Mode::Loading {
             screen: Box::new(screen),
             keys: Vec::new(),
@@ -204,7 +216,12 @@ impl View {
     }
 
     pub(super) fn leave_vim(&mut self) {
-        if self.vim.take().is_some() {
+        if let Some(mode) = self.vim.take() {
+            if matches!(mode, Mode::Capture(_)) {
+                self.renderer.set_notice(
+                    self.notice.as_ref().map(|(text, _)| text.as_str()),
+                );
+            }
             // A new session may start before the next redraw.
             self.renderer.set_markers(Vec::new());
             self.preedit.clear();

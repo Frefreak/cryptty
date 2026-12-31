@@ -45,6 +45,17 @@ impl Keyboard {
         )
     }
 
+    pub fn captures_sample(
+        &self,
+        key: &Key,
+        modifiers: ModifiersState,
+    ) -> bool {
+        matches!(
+            self.output_for(key, modifiers),
+            Some(Output::Action(Action::CaptureSample))
+        )
+    }
+
     pub fn enters_marker(&self, key: &Key, modifiers: ModifiersState) -> bool {
         matches!(
             self.output_for(key, modifiers),
@@ -87,14 +98,17 @@ impl Keyboard {
         if modifiers != (ModifiersState::CONTROL | ModifiersState::SHIFT) {
             return None;
         }
-        let Key::Character(ch) = key else { return None };
-        let default = match ch.as_str() {
-            "a" => &Output::Action(Action::AgentPicker),
-            "l" => &Output::Action(Action::ToggleRenderedText),
-            "j" => &Output::Action(Action::VimMode),
-            "e" => &Output::Action(Action::MediaHints),
-            "m" => &Output::Action(Action::MarkerMode),
-            "o" => &Output::Action(Action::CopyCommandOutput),
+        let default = match key {
+            Key::Named(NamedKey::F12) => &Output::Action(Action::CaptureSample),
+            Key::Character(ch) => match ch.as_str() {
+                "a" => &Output::Action(Action::AgentPicker),
+                "l" => &Output::Action(Action::ToggleRenderedText),
+                "j" => &Output::Action(Action::VimMode),
+                "e" => &Output::Action(Action::MediaHints),
+                "m" => &Output::Action(Action::MarkerMode),
+                "o" => &Output::Action(Action::CopyCommandOutput),
+                _ => return None,
+            },
             _ => return None,
         };
         if self
@@ -139,6 +153,7 @@ enum Action {
     CopyCommandOutput,
     VimMode,
     MarkerMode,
+    CaptureSample,
     MediaHints,
 }
 

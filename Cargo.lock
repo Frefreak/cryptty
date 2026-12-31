@@ -498,6 +498,7 @@ dependencies = [
  "ratex-types",
  "regex",
  "serde",
+ "serde_json",
  "serde_yaml_ng",
  "shell-words",
  "softbuffer",

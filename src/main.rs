@@ -22,6 +22,7 @@ use winit::keyboard::ModifiersState;
 use winit::window::{CursorIcon, Window, WindowId};
 
 mod agent_picker;
+mod capture;
 mod diagnostics;
 mod display;
 mod interaction;
@@ -317,6 +318,9 @@ impl View {
             &self.preedit,
             progress,
         );
+        if let Some(vim_mode::Mode::Capture(preview)) = &self.vim {
+            self.renderer.set_notice(preview.notice().as_deref());
+        }
         self.draw_image_prompt();
         let screen = match &self.preview {
             Some(render_toggle::Preview::Ready { screen, .. }) => {
@@ -335,6 +339,9 @@ impl View {
             request_frame_callback || cursor.is_some(),
         )?;
         self.image_prompt_presented();
+        if let Some(vim_mode::Mode::Capture(preview)) = &mut self.vim {
+            preview.presented = true;
+        }
         if progress < 1.0 {
             self.window.request_redraw();
         }
@@ -436,7 +443,10 @@ impl View {
                 self.preview_wheel(delta);
             }
             WindowEvent::Ime(_)
-                if self.image_paste_active() || self.preview.is_some() => {}
+                if self.image_paste_active()
+                    || self.preview.is_some()
+                    || matches!(self.vim, Some(vim_mode::Mode::Capture(_))) => {
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer_moved(position.x, position.y)?;
             }

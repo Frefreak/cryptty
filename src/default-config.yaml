@@ -42,6 +42,9 @@ keyboard:
     - key: m
       modifiers: [Control, Shift]
       action: MarkerMode
+    - key: F12
+      modifiers: [Control, Shift]
+      action: CaptureSample
     - key: l
       modifiers: [Control, Shift]
       action: ToggleRenderedText
